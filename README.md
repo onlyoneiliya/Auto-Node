@@ -10,27 +10,26 @@
 
 1. در تلگرام از [@BotFather](https://t.me/BotFather) با `/newbot` توکن ربات را بگیرید.
 2. از [@userinfobot](https://t.me/userinfobot) آیدی عددی حساب خود را بگیرید؛ همین عدد `ADMIN_ID` است.
-3. روی VPS (Ubuntu 22.04/24.04 یا Debian) با دسترسی root اجرا کنید:
+3. روی VPS (Ubuntu 22.04/24.04 یا Debian) با دسترسی root این دستور یک‌خطی را اجرا کنید:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/onlyoneiliya/Auto-Node/main/install.sh -o /tmp/auto-node-install.sh
-sudo bash /tmp/auto-node-install.sh
+curl -fsSL https://raw.githubusercontent.com/onlyoneiliya/Auto-Node/main/install.sh -o /tmp/auto-node-install.sh && bash /tmp/auto-node-install.sh
 ```
+
+> اگر با کاربر عادی (نه root) وارد شده‌اید، به‌جای `bash` از `sudo bash` استفاده کنید.
 
 اسکریپت از شما **BOT_TOKEN** (مخفی) و **ADMIN_ID** را می‌پرسد، فرمت آن‌ها را بررسی می‌کند، `.env` را با مود `600` می‌سازد، پیش‌نیازها، virtualenv و سرویس systemd را نصب می‌کند و در پایان سرویس را راه‌اندازی می‌کند. بعد از دیدن پیام موفقیت، ربات را در تلگرام باز کنید و `/start` بزنید.
 
 نصب بدون پرسش (اختیاری):
 
 ```bash
-sudo BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash /tmp/auto-node-install.sh
+BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash /tmp/auto-node-install.sh
 ```
 
 یا از نسخه clone شده:
 
 ```bash
-git clone https://github.com/onlyoneiliya/Auto-Node.git
-cd Auto-Node
-sudo bash install.sh
+git clone https://github.com/onlyoneiliya/Auto-Node.git && cd Auto-Node && bash install.sh
 ```
 
 > `install.sh` و `setup-vps.sh` هرگز `.env` یا پوشه `data/` موجود را بازنویسی نمی‌کنند. اگر `BOT_TOKEN` و `ADMIN_ID` از قبل تنظیم شده باشند، دوباره پرسیده نمی‌شوند.

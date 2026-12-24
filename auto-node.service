@@ -1,18 +1,18 @@
 [Unit]
-Description=PasarGuard / Rebecca node installer bot
-Documentation=https://github.com/PasarGuard/scripts
+Description=Auto Node — PasarGuard / Rebecca node installer bot
+Documentation=https://github.com/onlyoneiliya/Auto-Node
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=pgbot
-Group=pgbot
-WorkingDirectory=/opt/pg-node-bot
-EnvironmentFile=/opt/pg-node-bot/.env
+User=autonode
+Group=autonode
+WorkingDirectory=/opt/auto-node
+EnvironmentFile=/opt/auto-node/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/pg-node-bot/venv/bin/python /opt/pg-node-bot/bot.py
+ExecStart=/opt/auto-node/venv/bin/python /opt/auto-node/bot.py
 Restart=always
 RestartSec=5
 TimeoutStopSec=20

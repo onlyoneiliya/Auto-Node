@@ -32,10 +32,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, BinaryIO, Optional, Union
 
-BACKUP_FORMAT = "pg-node-bot-backup"
+BACKUP_FORMAT = "auto-node-backup"
 BACKUP_VERSION = 1
 MANIFEST_NAME = "manifest.json"
-BACKUP_PREFIX = "pg-node-bot-backup-"
+BACKUP_PREFIX = "auto-node-backup-"
 BACKUP_SUFFIX = ".zip"
 
 # Selected data files restored from / saved into an archive (not logs/backups).

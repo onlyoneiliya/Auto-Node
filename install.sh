@@ -6,21 +6,22 @@
 # Usage:
 #   sudo bash install.sh
 #   sudo bash install.sh https://github.com/onlyoneiliya/Auto-Node
-#   sudo PG_NODE_BOT_REPO="https://github.com/onlyoneiliya/Auto-Node" \
-#        PG_NODE_BOT_REF="main" bash install.sh
+#   sudo AUTO_NODE_REPO="https://github.com/onlyoneiliya/Auto-Node" \
+#        AUTO_NODE_REF="main" bash install.sh
 #
 # The installer asks for BOT_TOKEN and ADMIN_ID when they are missing, then
 # starts the service automatically. Non-interactive setup is also supported:
 #   sudo BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash install.sh
 #
-# Existing /opt/pg-node-bot/.env and /opt/pg-node-bot/data/ are preserved.
+# Existing /opt/auto-node/.env and /opt/auto-node/data/ are preserved.
 set -euo pipefail
 
 DEFAULT_REPO_URL="https://github.com/onlyoneiliya/Auto-Node"
-REPO_URL="${1:-${PG_NODE_BOT_REPO:-$DEFAULT_REPO_URL}}"
-REF="${PG_NODE_BOT_REF:-main}"
-APP_DIR=/opt/pg-node-bot
-SERVICE=pg-node-bot
+REPO_URL="${1:-${AUTO_NODE_REPO:-$DEFAULT_REPO_URL}}"
+REF="${AUTO_NODE_REF:-main}"
+APP_DIR=/opt/auto-node
+APP_USER=autonode
+SERVICE=auto-node
 ENV_FILE="$APP_DIR/.env"
 
 say() { printf '\n\033[1;96m==> %s\033[0m\n' "$*"; }
@@ -103,7 +104,7 @@ if [[ -z "$TOKEN_VALUE" && -z "$ADMIN_VALUE" ]]; then
   ok "✅ BOT_TOKEN و ADMIN_ID از .env قبلی خوانده می‌شوند و تغییری نمی‌کنند."
 fi
 
-TMP_DIR=$(mktemp -d /tmp/pg-node-bot-install.XXXXXX)
+TMP_DIR=$(mktemp -d /tmp/auto-node-install.XXXXXX)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 say "1/3 نصب پیش‌نیازها و دانلود سورس"
@@ -135,7 +136,7 @@ bash "$SRC_DIR/setup-vps.sh"
 
 if [[ -n "$TOKEN_VALUE" || -n "$ADMIN_VALUE" ]]; then
   say "ذخیره BOT_TOKEN و ADMIN_ID در .env"
-  BOT_TOKEN_VALUE="$TOKEN_VALUE" ADMIN_ID_VALUE="$ADMIN_VALUE" \
+  SERVICE_USER="$APP_USER" BOT_TOKEN_VALUE="$TOKEN_VALUE" ADMIN_ID_VALUE="$ADMIN_VALUE" \
     "$APP_DIR/venv/bin/python" - "$ENV_FILE" <<'PY'
 import os
 import pwd
@@ -179,7 +180,7 @@ with open(path, "w", encoding="utf-8", newline="\n") as fh:
     fh.write("\n".join(lines).rstrip("\n") + "\n")
 os.chmod(path, 0o600)
 try:
-    account = pwd.getpwnam("pgbot")
+    account = pwd.getpwnam(os.environ.get("SERVICE_USER") or "autonode")
     os.chown(path, account.pw_uid, account.pw_gid)
 except KeyError:
     pass

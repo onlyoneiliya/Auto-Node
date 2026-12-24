@@ -38,9 +38,9 @@ sudo bash install.sh
 ### مدیریت سرویس
 
 ```bash
-systemctl status pg-node-bot --no-pager
-journalctl -u pg-node-bot -f                    # لاگ زنده
-systemctl restart pg-node-bot                  # بعد از تغییر .env
+systemctl status auto-node --no-pager
+journalctl -u auto-node -f                    # لاگ زنده
+systemctl restart auto-node                  # بعد از تغییر .env
 ```
 
 | کلید `.env` | توضیح |
@@ -111,7 +111,7 @@ systemctl restart pg-node-bot                  # بعد از تغییر .env
 
 ### محتویات بکاپ
 
-فایل ZIP با نام `pg-node-bot-backup-<UTC>.zip` و مود `0600` شامل این موارد است:
+فایل ZIP با نام `auto-node-backup-<UTC>.zip` و مود `0600` شامل این موارد است:
 
 1. فایل‌های ریشه پروژه (کدها، مستندات، اسکریپت‌ها و **`.env`** در صورت وجود)
 2. شش فایل داده: `admins.json`، `settings.json`، `servers.json`، `last_install.json`، `monitor_state.json`، `history.json`
@@ -137,7 +137,7 @@ systemctl restart pg-node-bot                  # بعد از تغییر .env
 5. فایل‌های پروژه، `.env` و شش فایل داده به‌صورت اتمیک جایگزین می‌شوند. فایل‌های داده‌ای که در بکاپ نیستند حذف می‌شوند، اما `bot.log`، `data/backups/` و `data/backup_state.json` دست‌نخورده می‌مانند.
 6. ربات پیام موفقیت را نمایش می‌دهد و خودش را ری‌استارت می‌کند تا با فایل‌ها و `.env` تازه بالا بیاید.
 
-> بعد از ری‌استور، تنظیمات، پنل‌ها، سرورها، ادمین‌ها و تاریخچه دقیقاً به وضعیت همان بکاپ برمی‌گردند. اگر ربات بالا نیامد، `journalctl -u pg-node-bot -n 50 --no-pager -o cat` را بررسی کنید؛ بکاپ ایمنی ساخته‌شده در `data/backups/` قابل استفاده برای تلاش بعدی است.
+> بعد از ری‌استور، تنظیمات، پنل‌ها، سرورها، ادمین‌ها و تاریخچه دقیقاً به وضعیت همان بکاپ برمی‌گردند. اگر ربات بالا نیامد، `journalctl -u auto-node -n 50 --no-pager -o cat` را بررسی کنید؛ بکاپ ایمنی ساخته‌شده در `data/backups/` قابل استفاده برای تلاش بعدی است.
 
 ---
 
@@ -154,27 +154,10 @@ systemctl restart pg-node-bot                  # بعد از تغییر .env
 | `data/backups/` | آرشیوهای ZIP بکاپ (مود `600`) |
 | `data/bot.log` | لاگ چرخشی (۱MB × ۴) |
 
-- مالکیت `/opt/pg-node-bot` باید `pgbot:pgbot` و دسترسی `data/` برابر `750` باشد؛ `setup-vps.sh` این را تنظیم می‌کند.
+- مالکیت `/opt/auto-node` باید `autonode:autonode` و دسترسی `data/` برابر `750` باشد؛ `setup-vps.sh` این را تنظیم می‌کند.
 - `.env`، `data/`، بکاپ‌ها، `bot.log`، `venv/` و کش‌ها را هرگز در Git قرار ندهید. `.gitignore` این موارد را پوشش می‌دهد.
 - مسیرهای نود روی سرور هدف: PasarGuard در `/opt/<NODE_NAME>` و سرویس `<NODE_NAME>-service`؛ Rebecca در `/opt/<NAME>/bin/rebecca-node` و سرویس `<NAME>.service`.
 - پورت‌های `SERVICE_PORT` و `API_PORT` باید از سمت پنل قابل دسترس باشند (در صورت وجود فایروال ابری، آن‌ها را باز کنید).
-
----
-
-## تست آفلاین
-
-تست‌ها به تلگرام یا VPS زنده متصل نمی‌شوند و از سرورهای HTTP ماک و پوشه‌های موقت استفاده می‌کنند:
-
-```bash
-python3 -m venv venv
-. venv/bin/activate
-pip install -r requirements.txt
-
-PYTHONDONTWRITEBYTECODE=1 python compile-check.py
-PYTHONDONTWRITEBYTECODE=1 python panel-test.py
-```
-
-معیار موفقیت، خروج با کد `0` و چاپ `ALL_PANEL_TESTS_OK` در انتهای خروجی است. تست‌های منفی عمداً خطاهایی مانند `backup send failed` یا `backup restore failed` چاپ می‌کنند و نباید باعث نگرانی شوند. جزئیات کامل پوشش تست‌ها و بازبینی امنیتی در `REVIEW_PACKAGE.md` آمده است.
 
 ---
 
@@ -183,16 +166,16 @@ PYTHONDONTWRITEBYTECODE=1 python panel-test.py
 | نشانه | راه‌حل |
 | --- | --- |
 | اسکریپت نصب توکن/آیدی را قبول نمی‌کند | توکن باید فرمت `123456789:AA...` و آیدی فقط رقم باشد؛ دوباره وارد کنید |
-| `BOT_TOKEN / ADMIN_ID هنوز خالی هستند` | `nano /opt/pg-node-bot/.env` سپس `systemctl restart pg-node-bot` |
-| سرویس بعد از نصب فعال نشد | `journalctl -u pg-node-bot -n 30 --no-pager -o cat` را بررسی کنید |
+| `BOT_TOKEN / ADMIN_ID هنوز خالی هستند` | `nano /opt/auto-node/.env` سپس `systemctl restart auto-node` |
+| سرویس بعد از نصب فعال نشد | `journalctl -u auto-node -n 30 --no-pager -o cat` را بررسی کنید |
 | `اتصال SSH برقرار نشد` | IP/پورت/رمز اشتباه است یا ورود با رمز در `sshd_config` سرور هدف غیرفعال است |
 | `سیستم‌عامل هدف باید Ubuntu باشد` | نود باید روی سرور Ubuntu نصب شود |
 | `پورت ... already in use` | پورت سرویس یا API اشغال است؛ پورت دیگری انتخاب کنید |
-| ربات بعد از ری‌استور بالا نمی‌آید | `systemctl status pg-node-bot` و لاگ ژورنال را ببینید؛ بکاپ ایمنی در `data/backups/` است |
+| ربات بعد از ری‌استور بالا نمی‌آید | `systemctl status auto-node` و لاگ ژورنال را ببینید؛ بکاپ ایمنی در `data/backups/` است |
 | دکمه‌های منوی قدیمی در تلگرام دیده می‌شوند | `/menu` را بفرستید تا منوی تازه ساخته شود |
 
 ---
 
 ## ساختار پروژه
 
-`bot.py` (منوها، FSM، بکاپ/ری‌استور)، `storage.py` (ذخیره‌سازی JSON)، `panel.py` و `rebecca_panel.py` (کلاینت‌های API)، `ssh_runner.py` (نصب از طریق SSH)، `monitor.py` (متریک‌ها)، `backup.py` (ساخت/اعتبارسنجی/بازیابی ZIP)، `install.sh` و `setup-vps.sh` (نصب روی VPS)، `panel-test.py` و `compile-check.py` (تست آفلاین و بررسی سینتکس).
+`bot.py` (منوها، FSM، بکاپ/ری‌استور)، `storage.py` (ذخیره‌سازی JSON)، `panel.py` و `rebecca_panel.py` (کلاینت‌های API)، `ssh_runner.py` (نصب از طریق SSH)، `monitor.py` (متریک‌ها)، `backup.py` (ساخت/اعتبارسنجی/بازیابی ZIP)، `install.sh` و `setup-vps.sh` (نصب روی VPS).

@@ -7,7 +7,7 @@ Features
   * menus for admins; owner-only logs (bot log + install history) and settings
   * systemd friendly: logs go to stderr (journald) and to data/bot.log
 
-Run with:  python bot.py     (see pg-node-bot.service for the systemd unit)
+Run with:  python bot.py     (see auto-node.service for the systemd unit)
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ BACKUP_INTERVAL_CHOICES = (6, 12, 24, 48, 72, 168)
 BACKUP_KEEP_CHOICES = (3, 5, 7, 14, 30)
 BACKUP_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
-log = logging.getLogger("pg-node-bot")
+log = logging.getLogger("auto-node")
 
 # filled in main()
 OWNER_ID: int = 0

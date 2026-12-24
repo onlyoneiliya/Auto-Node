@@ -63,13 +63,13 @@ REBECCA_IDLE_TIMEOUT = 420.0
 # {apt} / {registry} are substituted with the two constants above.
 _MIRROR_SCRIPT = r"""
 set -e
-cp -n /etc/apt/sources.list /etc/apt/sources.list.bak.pgbot 2>/dev/null || true
+cp -n /etc/apt/sources.list /etc/apt/sources.list.bak.autonode 2>/dev/null || true
 sed -i -E -e 's|https?://[A-Za-z.]*archive\.ubuntu\.com/ubuntu|{apt}|g' \
           -e 's|https?://security\.ubuntu\.com/ubuntu|{apt}|g' \
     /etc/apt/sources.list 2>/dev/null || true
 for f in /etc/apt/sources.list.d/*.sources; do
     [ -e "$f" ] || continue
-    cp -n "$f" "$f.bak.pgbot" 2>/dev/null || true
+    cp -n "$f" "$f.bak.autonode" 2>/dev/null || true
     sed -i -E -e 's|https?://[A-Za-z.]*archive\.ubuntu\.com/ubuntu|{apt}|g' \
               -e 's|https?://security\.ubuntu\.com/ubuntu|{apt}|g' \
         "$f"

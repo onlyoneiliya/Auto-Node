@@ -44,7 +44,7 @@ Auto-Node/
 ├── requirements.txt        # Pinned dependencies
 ├── .env.example            # Configuration template (placeholders only)
 ├── .gitignore              # Excludes .env, data/, venv/, logs, ZIPs, caches
-├── pg-node-bot.service     # systemd unit (Restart=always)
+├── auto-node.service     # systemd unit (Restart=always)
 ├── setup-vps.sh            # Idempotent VPS setup/sync script; preserves .env and data/
 ├── install.sh              # GitHub tarball download + one-step VPS installer
 ├── README.md               # Full operator documentation (Persian)
@@ -67,7 +67,7 @@ servers on `127.0.0.1` and use temporary directories. They do not read or write
 the project's real `data/` directory and do not contact Telegram.
 
 ```bash
-cd pg-node-bot
+cd Auto-Node
 python3 -m venv venv
 . venv/bin/activate
 pip install -r requirements.txt
@@ -281,7 +281,7 @@ bash -n setup-vps.sh
 
 `install.sh` downloads a GitHub repository tarball, validates required inputs,
 runs `setup-vps.sh`, fills only empty `BOT_TOKEN`/`ADMIN_ID` values in
-`/opt/pg-node-bot/.env` (validated format, mode `0600`, owner `pgbot`), preserves
+`/opt/auto-node/.env` (validated format, mode `0600`, owner `autonode`), preserves
 existing values, and starts/restarts the systemd service when credentials are
 present. `setup-vps.sh` is idempotent and never overwrites a live `.env` or
 `data/`. Do not run these destructive setup paths during review; use a
@@ -289,30 +289,30 @@ disposable VPS or VM.
 
 ## 5. Deployment and verification on a live VPS
 
-The standard install path is `/opt/pg-node-bot` (service `pg-node-bot.service`,
-user `pgbot`). **Never overwrite `.env` or `data/` during deployment.** Deploy
+The standard install path is `/opt/auto-node` (service `auto-node.service`,
+user `autonode`). **Never overwrite `.env` or `data/` during deployment.** Deploy
 only runtime files (`bot.py`, `storage.py`, `ssh_runner.py`, `panel.py`,
 `rebecca_panel.py`, `monitor.py`, `backup.py`, `requirements.txt`) with owner
-`pgbot:pgbot` and mode `0640`; take a backup of the previous runtime files
+`autonode:autonode` and mode `0640`; take a backup of the previous runtime files
 first, excluding `venv` and `data/backups`.
 
 ```bash
 # 1) Upload runtime files from the release folder to /tmp/pgdeploy on the VPS
 # 2) Backup current runtime files (not data/.env) and install new ones
-# 3) Compile all 7 modules using /opt/pg-node-bot/venv/bin/python -m py_compile
-# 4) sudo systemctl restart pg-node-bot.service
+# 3) Compile all 7 modules using /opt/auto-node/venv/bin/python -m py_compile
+# 4) sudo systemctl restart auto-node.service
 # 5) Verify:
-systemctl is-active pg-node-bot.service
-systemctl show pg-node-bot.service -p Restart
-journalctl -u pg-node-bot -n 40 --no-pager -o cat
+systemctl is-active auto-node.service
+systemctl show auto-node.service -p Restart
+journalctl -u auto-node -n 40 --no-pager -o cat
 ```
 
 Expected live checks after restart:
 
-- `pg-node-bot.service` is `active`; `Restart=always`.
+- `auto-node.service` is `active`; `Restart=always`.
 - Journal shows `starting as @<bot>, owner=<id>...`, monitor loop started,
   backup loop started, polling started, with no traceback.
-- `sha256sum /opt/pg-node-bot/<runtime files>` matches the release files.
+- `sha256sum /opt/auto-node/<runtime files>` matches the release files.
 - Source contains the owner menu item `تنظیمات بکاپ`, Settings items including
   `set:restore`/`ری استور`, and no default-port setting labels.
 - Owner sends `/menu` to the bot and sees the inline `افزودن نود` and `پنل‌ها`
@@ -345,7 +345,7 @@ Expected live checks after restart:
 - [ ] Confirm the source/review archive excludes `.env`, `data/`,
       `data/backups/`, logs, live tokens/passwords, and backup ZIPs; unpack it
       and list entries before sharing.
-- [ ] Confirm no test writes to a live `/opt/pg-node-bot/data` directory (tests
+- [ ] Confirm no test writes to a live `/opt/auto-node/data` directory (tests
       use temp dirs and monkeypatch `BASE_DIR`/`DATA_DIR`/`store`/`BOT`).
 - [ ] Starting from a clean extraction of the source archive, run
       `compile-check.py` and `panel-test.py`; verify no `__pycache__` or `.pyc`
@@ -385,7 +385,7 @@ a live VPS:
   written only to owner-only local files with restrictive modes, and not logged.
 - [ ] **Credential and pending-state storage:** verify `.env`, `data/*.json`,
   `data/last_install.json` (including Rebecca temporary cert/key/token),
-  `data/backups/` archives, and panel/server data are owner/`pgbot`-only and not
+  `data/backups/` archives, and panel/server data are owner/`autonode`-only and not
   world-readable.
 - [ ] **SSH and target-server execution:** review command construction and
   quoting in `ssh_runner.py`, host/port validation, password handling,
@@ -399,11 +399,11 @@ a live VPS:
   atomic replacement, and the pre-restore safety backup.
 - [ ] **Installer safety:** confirm `install.sh` refuses non-root and placeholder
   repository URLs, only fills empty `.env` values, validates token/admin formats,
-  never overwrites a configured `.env`, sets mode `0600` with `pgbot` ownership,
+  never overwrites a configured `.env`, sets mode `0600` with `autonode` ownership,
   and preserves `data/`. Confirm `setup-vps.sh` is idempotent.
 - [ ] **Deployment hygiene:** verify deployment updates only runtime files,
   preserves live `.env` and `data/`, backs up previous runtime files, applies
-  `pgbot:pgbot` ownership and least-privilege modes, compiles all modules, and
+  `autonode:autonode` ownership and least-privilege modes, compiles all modules, and
   checks service state/logs without dumping secrets.
 - [ ] **Network exposure:** review remote automation/SSH/panel calls for
   unintended inbound listeners or hard-coded secrets, and confirm systemd/unit

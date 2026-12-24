@@ -2723,7 +2723,7 @@ def _make_project(version=1, include_env=True, include_history=False, data_overr
     _write_text(os.path.join(root, "requirements.txt"), "aiogram\n")
     _write_text(os.path.join(root, "README.md"), "# test readme\n")
     _write_text(os.path.join(root, "setup-vps.sh"), "#!/usr/bin/env bash\necho ok\n", 0o755)
-    _write_text(os.path.join(root, "pg-node-bot.service"), "[Service]\nExecStart=/bin/true\n")
+    _write_text(os.path.join(root, "auto-node.service"), "[Service]\nExecStart=/bin/true\n")
     _write_text(os.path.join(root, ".env.example"), "BOT_TOKEN=\n")
     _write_text(os.path.join(root, ".gitignore"), ".env\nvenv/\n")
     if include_env:
@@ -2762,7 +2762,7 @@ def _make_project(version=1, include_env=True, include_history=False, data_overr
     )
     _write_text(os.path.join(data, "unknown.json"), "not a restorable data file\n")
     _write_text(
-        os.path.join(data, "backups", "pg-node-bot-backup-old.zip"), "old archive\n"
+        os.path.join(data, "backups", "auto-node-backup-old.zip"), "old archive\n"
     )
     return root, data
 
@@ -2771,8 +2771,8 @@ def test_backup_archive_and_restore():
     root, data = _make_project(1, include_env=True, include_history=True)
     out = tempfile.mkdtemp(prefix="pg-bk-out-")
     info = create_backup(root, data, backup_dir=out, now=1760000000)
-    assert info.filename.startswith("pg-node-bot-backup-") and info.filename.endswith(".zip")
-    assert info.filename == "pg-node-bot-backup-20251009-085320.zip", info.filename
+    assert info.filename.startswith("auto-node-backup-") and info.filename.endswith(".zip")
+    assert info.filename == "auto-node-backup-20251009-085320.zip", info.filename
     assert os.path.dirname(info.path) == os.path.abspath(out)
     assert stat.S_IMODE(os.stat(info.path).st_mode) == 0o600
     raw = open(info.path, "rb").read()
@@ -2786,7 +2786,7 @@ def test_backup_archive_and_restore():
         base_files = {name: zf.read(name) for name in names if name != "manifest.json"}
         expected_root = {
             ".env", ".env.example", ".gitignore", "README.md", "backup.py",
-            "bot.py", "monitor.py", "panel.py", "pg-node-bot.service",
+            "bot.py", "monitor.py", "panel.py", "auto-node.service",
             "rebecca_panel.py", "requirements.txt", "setup-vps.sh",
             "ssh_runner.py", "storage.py",
         }
@@ -2796,7 +2796,7 @@ def test_backup_archive_and_restore():
             assert manifest["files"][name]["sha256"] == hashlib.sha256(content).hexdigest(), name
         for forbidden in (
             "bot.py.bak", "data/bot.log", "data/backup_state.json",
-            "data/unknown.json", "data/backups/pg-node-bot-backup-old.zip",
+            "data/unknown.json", "data/backups/auto-node-backup-old.zip",
         ):
             assert forbidden not in names, forbidden
         assert zf.namelist().count("manifest.json") == 1
@@ -3025,7 +3025,7 @@ def test_backup_archive_and_restore():
     _write_text(os.path.join(pdata, "monitor_state.json"), json.dumps({"changed": True}))
     _write_text(os.path.join(pdata, "history.json"), json.dumps([{"ts": 200, "node_name": "new"}]))
     _write_text(os.path.join(pdata, "bot.log"), "log-v2\n")
-    _write_text(os.path.join(pdata, "backups", "pg-node-bot-backup-old.zip"), "old-archive-2\n")
+    _write_text(os.path.join(pdata, "backups", "auto-node-backup-old.zip"), "old-archive-2\n")
     _write_text(os.path.join(pdata, "scratch.json"), '{"keep":true}')
     safety_dir = tempfile.mkdtemp(prefix="pg-bk-safety-")
     result = restore_backup(snap_raw, proj, pdata, safety_dir=safety_dir, now=1760000300)
@@ -3045,7 +3045,7 @@ def test_backup_archive_and_restore():
     assert "bot.py" in result.files_restored and "data/settings.json" in result.files_restored
     # excluded runtime files are left untouched and never removed
     assert open(os.path.join(pdata, "bot.log"), encoding="utf-8").read() == "log-v2\n"
-    assert open(os.path.join(pdata, "backups", "pg-node-bot-backup-old.zip"), encoding="utf-8").read() == "old-archive-2\n"
+    assert open(os.path.join(pdata, "backups", "auto-node-backup-old.zip"), encoding="utf-8").read() == "old-archive-2\n"
     assert json.loads(open(os.path.join(pdata, "scratch.json"), encoding="utf-8").read()) == {"keep": True}
     assert os.path.exists(os.path.join(pdata, "backup_state.json"))
     assert stat.S_IMODE(os.stat(os.path.join(proj, ".env")).st_mode) == 0o600

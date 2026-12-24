@@ -13,9 +13,9 @@
 # and never overwrites an existing .env or the data/ directory.
 set -euo pipefail
 
-APP_DIR=/opt/pg-node-bot
-APP_USER=pgbot
-SERVICE=pg-node-bot
+APP_DIR=/opt/auto-node
+APP_USER=autonode
+SERVICE=auto-node
 
 say() { printf '\n\033[1;96m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;91m[error] %s\033[0m\n' "$*" >&2; exit 1; }
@@ -29,14 +29,14 @@ apt-get install -y -qq python3 python3-venv python3-pip ca-certificates curl
 
 say "Creating service user ${APP_USER}"
 if ! id -u "$APP_USER" >/dev/null 2>&1; then
-  useradd --system --create-home --home-dir /opt/pg-node-bot --shell /usr/sbin/nologin "$APP_USER"
+  useradd --system --create-home --home-dir /opt/auto-node --shell /usr/sbin/nologin "$APP_USER"
 fi
 
 say "Syncing project files to ${APP_DIR}"
 mkdir -p "$APP_DIR"
 SRC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 for f in bot.py storage.py ssh_runner.py panel.py rebecca_panel.py monitor.py backup.py \
-         requirements.txt pg-node-bot.service .env.example README.md REVIEW_PACKAGE.md \
+         requirements.txt auto-node.service .env.example README.md REVIEW_PACKAGE.md \
          setup-vps.sh install.sh; do
   if [[ -f "$SRC_DIR/$f" && "$SRC_DIR" != "$APP_DIR" ]]; then
     install -m 0644 "$SRC_DIR/$f" "$APP_DIR/$f"
@@ -65,7 +65,7 @@ say "Compiling sources (syntax check)"
   "$APP_DIR/rebecca_panel.py"
 
 say "Installing systemd unit"
-install -m 0644 "$APP_DIR/pg-node-bot.service" /etc/systemd/system/pg-node-bot.service
+install -m 0644 "$APP_DIR/auto-node.service" /etc/systemd/system/auto-node.service
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null
 

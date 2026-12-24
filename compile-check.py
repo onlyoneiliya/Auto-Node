@@ -24,7 +24,7 @@ MODULES = (
 
 
 def main() -> int:
-    out_dir = tempfile.mkdtemp(prefix="pgbot-compile-")
+    out_dir = tempfile.mkdtemp(prefix="autonode-compile-")
     try:
         for name in MODULES:
             source = os.path.join(ROOT, name)

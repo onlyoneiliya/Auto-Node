@@ -39,20 +39,20 @@ trim_value() {
   printf '%s' "$value"
 }
 
-[[ $EUID -eq 0 ]] || die "این نصب‌کننده باید با root اجرا شود: sudo bash install.sh"
+[[ $EUID -eq 0 ]] || die "This installer must be run as root: sudo bash install.sh"
 
 if [[ "$REPO_URL" == *YOUR_GITHUB_USERNAME* ]]; then
-  die "آدرس مخزن GitHub را مشخص کنید: sudo bash install.sh https://github.com/<user>/<repo>"
+  die "Specify the GitHub repository URL: sudo bash install.sh https://github.com/<user>/<repo>"
 fi
 
 if ! command -v apt-get >/dev/null 2>&1; then
-  die "این نصب‌کننده برای سرورهای Ubuntu/Debian (apt-get) است."
+  die "This installer is for Ubuntu/Debian servers (apt-get)."
 fi
 
 REPO_URL="${REPO_URL%/}"
 REPO_URL="${REPO_URL%.git}"
 
-say "Auto Node — نصب‌کننده ربات"
+say "Auto Node - installer"
 echo "  repo: $REPO_URL"
 echo "  ref : $REF"
 
@@ -65,19 +65,17 @@ if ! has_env_value BOT_TOKEN; then
   TOKEN_VALUE="${BOT_TOKEN:-}"
   if [[ -n "$TOKEN_VALUE" ]]; then
     TOKEN_VALUE=$(trim_value "$TOKEN_VALUE")
-    [[ "$TOKEN_VALUE" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]] || die "مقدار BOT_TOKEN معتبر نیست."
+    [[ "$TOKEN_VALUE" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]] || die "Invalid BOT_TOKEN value."
   elif [[ -t 0 ]]; then
-    echo
-    echo "🔑 توکن ربات را از @BotFather بگیرید (دستور /newbot)."
     while true; do
-      read -rsp "   BOT_TOKEN: " TOKEN_VALUE || die "ورودی توکن دریافت نشد."
+      read -rsp "bot token: " TOKEN_VALUE || die "No BOT_TOKEN input received."
       printf '\n'
       TOKEN_VALUE=$(trim_value "$TOKEN_VALUE")
       [[ "$TOKEN_VALUE" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]] && break
-      warn "❌ فرمت توکن معتبر نیست؛ نمونه: 123456789:AAH... (دوباره وارد کنید)"
+      warn "Invalid token format. Example: 123456789:AAH... Try again."
     done
   else
-    die "BOT_TOKEN تنظیم نشده است. اسکریپت را تعاملی اجرا کنید یا BOT_TOKEN=... بدهید."
+    die "BOT_TOKEN is not set. Run the installer interactively or pass BOT_TOKEN=..."
   fi
 fi
 
@@ -85,29 +83,27 @@ if ! has_env_value ADMIN_ID; then
   ADMIN_VALUE="${ADMIN_ID:-}"
   if [[ -n "$ADMIN_VALUE" ]]; then
     ADMIN_VALUE=$(trim_value "$ADMIN_VALUE")
-    [[ "$ADMIN_VALUE" =~ ^[0-9]{5,15}$ ]] || die "مقدار ADMIN_ID معتبر نیست (فقط عدد، ۵ تا ۱۵ رقم)."
+    [[ "$ADMIN_VALUE" =~ ^[0-9]{5,15}$ ]] || die "Invalid ADMIN_ID value (digits only, 5 to 15 digits)."
   elif [[ -t 0 ]]; then
-    echo
-    echo "🆔 آیدی عددی خود را از @userinfobot بگیرید."
     while true; do
-      read -rp "   ADMIN_ID: " ADMIN_VALUE || die "ورودی ADMIN_ID دریافت نشد."
+      read -rp "admin id: " ADMIN_VALUE || die "No ADMIN_ID input received."
       ADMIN_VALUE=$(trim_value "$ADMIN_VALUE")
       [[ "$ADMIN_VALUE" =~ ^[0-9]{5,15}$ ]] && break
-      warn "❌ آیدی عددی معتبر نیست؛ فقط رقم وارد کنید (مثلاً 123456789)"
+      warn "Invalid admin id. Enter digits only (for example 123456789)."
     done
   else
-    die "ADMIN_ID تنظیم نشده است. اسکریپت را تعاملی اجرا کنید یا ADMIN_ID=... بدهید."
+    die "ADMIN_ID is not set. Run the installer interactively or pass ADMIN_ID=..."
   fi
 fi
 
 if [[ -z "$TOKEN_VALUE" && -z "$ADMIN_VALUE" ]]; then
-  ok "✅ BOT_TOKEN و ADMIN_ID از .env قبلی خوانده می‌شوند و تغییری نمی‌کنند."
+  ok "BOT_TOKEN and ADMIN_ID found in the existing .env; keeping them unchanged."
 fi
 
 TMP_DIR=$(mktemp -d /tmp/auto-node-install.XXXXXX)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-say "1/3 نصب پیش‌نیازها و دانلود سورس"
+say "1/3 Installing prerequisites and downloading source"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl tar
@@ -123,19 +119,19 @@ for url in \
     break
   fi
 done
-[[ $downloaded -eq 1 ]] || die "دانلود سورس از GitHub ناموفق بود. آدرس مخزن، عمومی بودن ریپو و نام شاخه ($REF) را بررسی کنید."
+[[ $downloaded -eq 1 ]] || die "Downloading source from GitHub failed. Check the repository URL, that the repository is public, and the branch name ($REF)."
 
 mkdir -p "$TMP_DIR/src"
 tar -xzf "$ARCHIVE" -C "$TMP_DIR/src"
 SRC_DIR=$(find "$TMP_DIR/src" -maxdepth 3 -type f -name setup-vps.sh -printf '%h\n' | head -n 1 || true)
-[[ -n "$SRC_DIR" && -f "$SRC_DIR/setup-vps.sh" ]] || die "فایل setup-vps.sh در آرشیو دانلودشده پیدا نشد."
+[[ -n "$SRC_DIR" && -f "$SRC_DIR/setup-vps.sh" ]] || die "setup-vps.sh was not found in the downloaded archive."
 
-say "2/3 نصب فایل‌ها، virtualenv و سرویس systemd"
+say "2/3 Installing files, virtualenv and systemd service"
 bash "$SRC_DIR/setup-vps.sh"
-[[ -f "$ENV_FILE" ]] || die "$ENV_FILE ساخته نشد."
+[[ -f "$ENV_FILE" ]] || die "$ENV_FILE was not created."
 
 if [[ -n "$TOKEN_VALUE" || -n "$ADMIN_VALUE" ]]; then
-  say "ذخیره BOT_TOKEN و ADMIN_ID در .env"
+  say "Saving BOT_TOKEN and ADMIN_ID to .env"
   SERVICE_USER="$APP_USER" BOT_TOKEN_VALUE="$TOKEN_VALUE" ADMIN_ID_VALUE="$ADMIN_VALUE" \
     "$APP_DIR/venv/bin/python" - "$ENV_FILE" <<'PY'
 import os
@@ -157,7 +153,7 @@ for key, env_name, pattern in specs:
     if not value:
         continue
     if not re.fullmatch(pattern, value):
-        print(f"[error] مقدار {key} معتبر نیست.", file=sys.stderr)
+        print(f"[error] Invalid {key} value.", file=sys.stderr)
         sys.exit(2)
     updates[key] = value
 
@@ -189,7 +185,7 @@ PY
 fi
 
 if has_env_value BOT_TOKEN && grep -Eq '^[[:space:]]*ADMIN_ID=[0-9]{5,15}[[:space:]]*$' "$ENV_FILE"; then
-  say "3/3 راه‌اندازی سرویس ${SERVICE}"
+  say "3/3 Starting service ${SERVICE}"
   systemctl enable "$SERVICE" >/dev/null 2>&1 || true
   systemctl restart "$SERVICE"
   ready=0
@@ -201,16 +197,16 @@ if has_env_value BOT_TOKEN && grep -Eq '^[[:space:]]*ADMIN_ID=[0-9]{5,15}[[:spac
     sleep 1
   done
   if [[ $ready -eq 1 ]]; then
-    ok "✅ Auto Node با موفقیت نصب و راه‌اندازی شد."
-    echo "   ربات را در تلگرام باز کنید و /start بزنید."
-    echo "   لاگ زنده : journalctl -u $SERVICE -f"
-    echo "   ری‌استارت: systemctl restart $SERVICE"
-    echo "   تنظیمات  : $ENV_FILE"
+    ok "Auto Node installed and started successfully."
+    echo "   Open the bot in Telegram and send /start."
+    echo "   Live log : journalctl -u $SERVICE -f"
+    echo "   Restart  : systemctl restart $SERVICE"
+    echo "   Config   : $ENV_FILE"
   else
-    warn "⚠️ سرویس ${SERVICE} فعال نشد؛ ۲۰ خط آخر لاگ:"
+    warn "Service ${SERVICE} did not become active; last 20 log lines:"
     journalctl -u "$SERVICE" -n 20 --no-pager -o cat || true
-    die "راه‌اندازی ناموفق بود. BOT_TOKEN و ADMIN_ID را بررسی کنید و دوباره تلاش کنید."
+    die "Startup failed. Check BOT_TOKEN and ADMIN_ID, then try again."
   fi
 else
-  die "BOT_TOKEN یا ADMIN_ID در $ENV_FILE کامل نیست. مقدارها را بررسی و اسکریپت را دوباره اجرا کنید."
+  die "BOT_TOKEN or ADMIN_ID is missing from $ENV_FILE. Check the values and run the installer again."
 fi

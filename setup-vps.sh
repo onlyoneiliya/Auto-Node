@@ -20,7 +20,7 @@ SERVICE=auto-node
 say() { printf '\n\033[1;96m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;91m[error] %s\033[0m\n' "$*" >&2; exit 1; }
 
-[[ $EUID -eq 0 ]] || die "این اسکریپت باید با root اجرا شود."
+[[ $EUID -eq 0 ]] || die "This script must be run as root."
 
 say "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive

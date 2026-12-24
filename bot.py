@@ -500,7 +500,7 @@ def pre_block(text: str) -> str:
 
 def main_menu_text() -> str:
     return (
-        "<b>پنل مدیریت PasarGuard</b>\n\n"
+        "<b>پنل مدیریت Auto Node</b>\n\n"
         f"👤 ادمین‌ها: <b>{len(store.admins()) + 1}</b>\n"
         f"🖥 سرورهای ذخیره‌شده: <b>{len(store.servers())}</b>\n"
         f"🌐 پنل‌ها: PasarGuard <b>{len(store.panels('pasarguard'))}</b> · "

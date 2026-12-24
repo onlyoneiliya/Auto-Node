@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Download and install Auto Node (PasarGuard / Rebecca node installer bot) on a fresh
-# Ubuntu 22.04/24.04 (or Debian) VPS.
+# Auto Node (PasarGuard / Rebecca node installer bot) one-command installer
+# for a fresh Ubuntu 22.04/24.04 (or Debian) VPS.
 #
 # Usage:
 #   sudo bash install.sh
@@ -9,8 +9,8 @@
 #   sudo PG_NODE_BOT_REPO="https://github.com/onlyoneiliya/Auto-Node" \
 #        PG_NODE_BOT_REF="main" bash install.sh
 #
-# Optional non-interactive .env setup (only fills EMPTY values; never overwrites
-# an existing live .env):
+# The installer asks for BOT_TOKEN and ADMIN_ID when they are missing, then
+# starts the service automatically. Non-interactive setup is also supported:
 #   sudo BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash install.sh
 #
 # Existing /opt/pg-node-bot/.env and /opt/pg-node-bot/data/ are preserved.
@@ -21,33 +21,96 @@ REPO_URL="${1:-${PG_NODE_BOT_REPO:-$DEFAULT_REPO_URL}}"
 REF="${PG_NODE_BOT_REF:-main}"
 APP_DIR=/opt/pg-node-bot
 SERVICE=pg-node-bot
+ENV_FILE="$APP_DIR/.env"
 
 say() { printf '\n\033[1;96m==> %s\033[0m\n' "$*"; }
+ok() { printf '\033[1;92m%s\033[0m\n' "$*"; }
+warn() { printf '\033[1;93m%s\033[0m\n' "$*" >&2; }
 die() { printf '\n\033[1;91m[error] %s\033[0m\n' "$*" >&2; exit 1; }
 
-[[ $EUID -eq 0 ]] || die "این اسکریپت باید با root اجرا شود: sudo bash install.sh"
+has_env_value() {
+  [[ -f "$ENV_FILE" ]] && grep -Eq "^[[:space:]]*$1=.+" "$ENV_FILE"
+}
+
+trim_value() {
+  local value="$1"
+  value="${value//[[:space:]]/}"
+  printf '%s' "$value"
+}
+
+[[ $EUID -eq 0 ]] || die "این نصب‌کننده باید با root اجرا شود: sudo bash install.sh"
 
 if [[ "$REPO_URL" == *YOUR_GITHUB_USERNAME* ]]; then
-  die "آدرس مخزن GitHub را مشخص کنید: sudo bash install.sh https://github.com/<user>/<repo> (یا PG_NODE_BOT_REPO=...)"
+  die "آدرس مخزن GitHub را مشخص کنید: sudo bash install.sh https://github.com/<user>/<repo>"
 fi
 
 if ! command -v apt-get >/dev/null 2>&1; then
   die "این نصب‌کننده برای سرورهای Ubuntu/Debian (apt-get) است."
 fi
 
+REPO_URL="${REPO_URL%/}"
+REPO_URL="${REPO_URL%.git}"
+
+say "Auto Node — نصب‌کننده ربات"
+echo "  repo: $REPO_URL"
+echo "  ref : $REF"
+
+TOKEN_VALUE=""
+ADMIN_VALUE=""
+
+# Collect missing credentials before download/install so a fresh setup needs
+# one command and no manual .env editing.
+if ! has_env_value BOT_TOKEN; then
+  TOKEN_VALUE="${BOT_TOKEN:-}"
+  if [[ -n "$TOKEN_VALUE" ]]; then
+    TOKEN_VALUE=$(trim_value "$TOKEN_VALUE")
+    [[ "$TOKEN_VALUE" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]] || die "مقدار BOT_TOKEN معتبر نیست."
+  elif [[ -t 0 ]]; then
+    echo
+    echo "🔑 توکن ربات را از @BotFather بگیرید (دستور /newbot)."
+    while true; do
+      read -rsp "   BOT_TOKEN: " TOKEN_VALUE || die "ورودی توکن دریافت نشد."
+      printf '\n'
+      TOKEN_VALUE=$(trim_value "$TOKEN_VALUE")
+      [[ "$TOKEN_VALUE" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{20,}$ ]] && break
+      warn "❌ فرمت توکن معتبر نیست؛ نمونه: 123456789:AAH... (دوباره وارد کنید)"
+    done
+  else
+    die "BOT_TOKEN تنظیم نشده است. اسکریپت را تعاملی اجرا کنید یا BOT_TOKEN=... بدهید."
+  fi
+fi
+
+if ! has_env_value ADMIN_ID; then
+  ADMIN_VALUE="${ADMIN_ID:-}"
+  if [[ -n "$ADMIN_VALUE" ]]; then
+    ADMIN_VALUE=$(trim_value "$ADMIN_VALUE")
+    [[ "$ADMIN_VALUE" =~ ^[0-9]{5,15}$ ]] || die "مقدار ADMIN_ID معتبر نیست (فقط عدد، ۵ تا ۱۵ رقم)."
+  elif [[ -t 0 ]]; then
+    echo
+    echo "🆔 آیدی عددی خود را از @userinfobot بگیرید."
+    while true; do
+      read -rp "   ADMIN_ID: " ADMIN_VALUE || die "ورودی ADMIN_ID دریافت نشد."
+      ADMIN_VALUE=$(trim_value "$ADMIN_VALUE")
+      [[ "$ADMIN_VALUE" =~ ^[0-9]{5,15}$ ]] && break
+      warn "❌ آیدی عددی معتبر نیست؛ فقط رقم وارد کنید (مثلاً 123456789)"
+    done
+  else
+    die "ADMIN_ID تنظیم نشده است. اسکریپت را تعاملی اجرا کنید یا ADMIN_ID=... بدهید."
+  fi
+fi
+
+if [[ -z "$TOKEN_VALUE" && -z "$ADMIN_VALUE" ]]; then
+  ok "✅ BOT_TOKEN و ADMIN_ID از .env قبلی خوانده می‌شوند و تغییری نمی‌کنند."
+fi
+
 TMP_DIR=$(mktemp -d /tmp/pg-node-bot-install.XXXXXX)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-say "Installing download prerequisites"
+say "1/3 نصب پیش‌نیازها و دانلود سورس"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl tar
 
-REPO_URL="${REPO_URL%/}"
-REPO_URL="${REPO_URL%.git}"
-say "Downloading project source"
-echo "  repo: $REPO_URL"
-echo "  ref : $REF"
 ARCHIVE="$TMP_DIR/source.tar.gz"
 downloaded=0
 for url in \
@@ -59,38 +122,19 @@ for url in \
     break
   fi
 done
-[[ $downloaded -eq 1 ]] || die "دانلود سورس از GitHub ناموفق بود. آدرس مخزن، دسترسی عمومی بودن ریپو و نام شاخه ($REF) را بررسی کنید."
+[[ $downloaded -eq 1 ]] || die "دانلود سورس از GitHub ناموفق بود. آدرس مخزن، عمومی بودن ریپو و نام شاخه ($REF) را بررسی کنید."
 
 mkdir -p "$TMP_DIR/src"
 tar -xzf "$ARCHIVE" -C "$TMP_DIR/src"
 SRC_DIR=$(find "$TMP_DIR/src" -maxdepth 3 -type f -name setup-vps.sh -printf '%h\n' | head -n 1 || true)
 [[ -n "$SRC_DIR" && -f "$SRC_DIR/setup-vps.sh" ]] || die "فایل setup-vps.sh در آرشیو دانلودشده پیدا نشد."
 
-say "Installing bot files, virtualenv and systemd service"
+say "2/3 نصب فایل‌ها، virtualenv و سرویس systemd"
 bash "$SRC_DIR/setup-vps.sh"
-
-ENV_FILE="$APP_DIR/.env"
 [[ -f "$ENV_FILE" ]] || die "$ENV_FILE ساخته نشد."
 
-has_env_value() {
-  grep -Eq "^[[:space:]]*$1=.+" "$ENV_FILE"
-}
-
-TOKEN_VALUE="${BOT_TOKEN:-}"
-ADMIN_VALUE="${ADMIN_ID:-}"
-
-if ! has_env_value BOT_TOKEN && [[ -z "$TOKEN_VALUE" && -t 0 ]]; then
-  printf 'BOT_TOKEN (از @BotFather): '
-  read -rsp '' TOKEN_VALUE
-  printf '\n'
-fi
-if ! has_env_value ADMIN_ID && [[ -z "$ADMIN_VALUE" && -t 0 ]]; then
-  printf 'ADMIN_ID (آیدی عددی تلگرام شما): '
-  read -rp '' ADMIN_VALUE
-fi
-
 if [[ -n "$TOKEN_VALUE" || -n "$ADMIN_VALUE" ]]; then
-  say "Saving empty .env fields"
+  say "ذخیره BOT_TOKEN و ADMIN_ID در .env"
   BOT_TOKEN_VALUE="$TOKEN_VALUE" ADMIN_ID_VALUE="$ADMIN_VALUE" \
     "$APP_DIR/venv/bin/python" - "$ENV_FILE" <<'PY'
 import os
@@ -143,19 +187,29 @@ print("ENV_SAVED")
 PY
 fi
 
-if has_env_value BOT_TOKEN && grep -Eq '^[[:space:]]*ADMIN_ID=[0-9]+' "$ENV_FILE"; then
-  say "Starting ${SERVICE}"
+if has_env_value BOT_TOKEN && grep -Eq '^[[:space:]]*ADMIN_ID=[0-9]{5,15}[[:space:]]*$' "$ENV_FILE"; then
+  say "3/3 راه‌اندازی سرویس ${SERVICE}"
   systemctl enable "$SERVICE" >/dev/null 2>&1 || true
   systemctl restart "$SERVICE"
-  sleep 3
-  systemctl --no-pager --lines=15 status "$SERVICE" || true
+  ready=0
+  for _ in $(seq 1 30); do
+    if systemctl is-active --quiet "$SERVICE"; then
+      ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ $ready -eq 1 ]]; then
+    ok "✅ Auto Node با موفقیت نصب و راه‌اندازی شد."
+    echo "   ربات را در تلگرام باز کنید و /start بزنید."
+    echo "   لاگ زنده : journalctl -u $SERVICE -f"
+    echo "   ری‌استارت: systemctl restart $SERVICE"
+    echo "   تنظیمات  : $ENV_FILE"
+  else
+    warn "⚠️ سرویس ${SERVICE} فعال نشد؛ ۲۰ خط آخر لاگ:"
+    journalctl -u "$SERVICE" -n 20 --no-pager -o cat || true
+    die "راه‌اندازی ناموفق بود. BOT_TOKEN و ADMIN_ID را بررسی کنید و دوباره تلاش کنید."
+  fi
 else
-  say "BOT_TOKEN / ADMIN_ID هنوز خالی هستند"
-  echo "  فایل $ENV_FILE را ویرایش کنید، سپس:"
-  echo "    systemctl restart $SERVICE"
+  die "BOT_TOKEN یا ADMIN_ID در $ENV_FILE کامل نیست. مقدارها را بررسی و اسکریپت را دوباره اجرا کنید."
 fi
-
-say "Done"
-echo "  logs   : journalctl -u $SERVICE -f"
-echo "  restart: systemctl restart $SERVICE"
-echo "  config : nano $ENV_FILE"

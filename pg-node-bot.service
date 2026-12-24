@@ -1,0 +1,32 @@
+[Unit]
+Description=PasarGuard / Rebecca node installer bot
+Documentation=https://github.com/PasarGuard/scripts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pgbot
+Group=pgbot
+WorkingDirectory=/opt/pg-node-bot
+EnvironmentFile=/opt/pg-node-bot/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/pg-node-bot/venv/bin/python /opt/pg-node-bot/bot.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGINT
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

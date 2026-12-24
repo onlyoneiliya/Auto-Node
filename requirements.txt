@@ -1,0 +1,4 @@
+# Python 3.10+ (Ubuntu 22.04 ships 3.10, which is enough)
+aiogram==3.31.0
+asyncssh==2.24.2
+python-dotenv==1.2.4

@@ -4,9 +4,14 @@
 
 این نسخه عمومی شامل نصب و مدیریت نودها، مدیریت چند پنل، مانیتورینگ سرورها و بکاپ/ری‌استور است. همه دکمه‌ها شیشه‌ای هستند و فقط مالک (و ادمین‌های تعیین‌شده توسط او) به ربات دسترسی دارند.
 
+> ✅ قابل نصب روی **سرور / VPS (Ubuntu / Debian)** و **هاست اشتراکی (cPanel / DirectAdmin)** — بدون نیاز به root روی هاست.
+>
+> ⭐ اگر این پروژه برایتان کاربردی بود، لطفاً به [Auto-Node](https://github.com/onlyoneiliya/Auto-Node) در GitHub **Star** بدهید.  
+> If you find this project useful, please give it a ⭐ star on GitHub.
+
 ---
 
-## نصب سریع (سه مرحله)
+## نصب سریع روی سرور (سه مرحله)
 
 1. در تلگرام از [@BotFather](https://t.me/BotFather) با `/newbot` توکن ربات را بگیرید.
 2. از [@userinfobot](https://t.me/userinfobot) آیدی عددی حساب خود را بگیرید؛ همین عدد `ADMIN_ID` است.

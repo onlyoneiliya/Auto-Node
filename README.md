@@ -6,7 +6,7 @@
 
 > ✅ قابل نصب روی **سرور / VPS (Ubuntu / Debian)** و **هاست اشتراکی (cPanel / DirectAdmin)** — بدون نیاز به root روی هاست.
 >
-> ⭐ اگر این پروژه برایتان کاربردی بود، لطفاً به [Auto-Node](https://github.com/onlyoneiliya/Auto-Node) در GitHub **Star** بدهید.  
+> ⭐ اگر این پروژه کاربردی بود، لطفاً به [Auto-Node](https://github.com/onlyoneiliya/Auto-Node) در GitHub **Star** بدهید.  
 > If you find this project useful, please give it a ⭐ star on GitHub.
 
 ---

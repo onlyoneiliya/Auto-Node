@@ -49,6 +49,28 @@ systemctl restart auto-node                  # بعد از تغییر .env
 | `LOG_LEVEL` | `DEBUG`، `INFO` یا `WARNING` (از Settings ربات هم قابل تغییر است) |
 | `DATA_DIR` | اختیاری؛ مسیر داده‌ها (پیش‌فرض: `<پوشه پروژه>/data`) |
 
+### نصب روی هاست (بدون root / systemd)
+
+برای هاست اشتراکی (cPanel / DirectAdmin) یا هر حساب لینوکسی بدون root و systemd:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/onlyoneiliya/Auto-Node/main/install-hosting.sh -o /tmp/auto-node-hosting.sh && bash /tmp/auto-node-hosting.sh
+```
+
+- نصب پیش‌فرض در `~/auto-node` انجام می‌شود (قابل تغییر با `AUTO_NODE_DIR=/path`).
+- مراحل مثل سرور است: `bot token` و `admin id` پرسیده می‌شوند، `.env` با مود `600` ساخته می‌شود، وابستگی‌ها در virtualenv نصب و ربات در پس‌زمینه اجرا می‌شود.
+- پیش‌نیاز: **Python 3.10+**، pip/venv، خروجی اینترنت به تلگرام و SSH سرورهای هدف، و امکان اجرای پروسه پس‌زمینه یا cron. اگر پایتون پیش‌فرض هاست قدیمی است: `PYTHON_BIN=/path/to/python3.10`.
+- مدیریت روی هاست:
+  ```bash
+  bash ~/auto-node/auto-node-host-ctl.sh status
+  bash ~/auto-node/auto-node-host-ctl.sh restart
+  bash ~/auto-node/auto-node-host-ctl.sh logs
+  bash ~/auto-node/auto-node-host-ctl.sh stop
+  ```
+- اگر `crontab` موجود باشد، یک cron watchdog هر دقیقه اضافه می‌شود تا ربات بعد از ری‌استور یا توقف ناخواسته دوباره بالا بیاید (با `AUTO_NODE_SKIP_CRON=1` می‌توانید غیرفعال کنید).
+- نصب بدون پرسش: `BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash /tmp/auto-node-hosting.sh`
+- `.env` و `data/` قبلی حفظ می‌شوند؛ اجرای دوباره اسکریپت نسخه کد را به‌روز و ربات را ری‌استارت می‌کند.
+
 ---
 
 ## استفاده از ربات
@@ -136,7 +158,7 @@ systemctl restart auto-node                  # بعد از تغییر .env
 5. فایل‌های پروژه، `.env` و شش فایل داده به‌صورت اتمیک جایگزین می‌شوند. فایل‌های داده‌ای که در بکاپ نیستند حذف می‌شوند، اما `bot.log`، `data/backups/` و `data/backup_state.json` دست‌نخورده می‌مانند.
 6. ربات پیام موفقیت را نمایش می‌دهد و خودش را ری‌استارت می‌کند تا با فایل‌ها و `.env` تازه بالا بیاید.
 
-> بعد از ری‌استور، تنظیمات، پنل‌ها، سرورها، ادمین‌ها و تاریخچه دقیقاً به وضعیت همان بکاپ برمی‌گردند. اگر ربات بالا نیامد، `journalctl -u auto-node -n 50 --no-pager -o cat` را بررسی کنید؛ بکاپ ایمنی ساخته‌شده در `data/backups/` قابل استفاده برای تلاش بعدی است.
+> بعد از ری‌استور، تنظیمات، پنل‌ها، سرورها، ادمین‌ها و تاریخچه دقیقاً به وضعیت همان بکاپ برمی‌گردند. اگر ربات بالا نیامد، روی سرور `journalctl -u auto-node -n 50 --no-pager -o cat` و روی هاست `bash ~/auto-node/auto-node-host-ctl.sh logs` را بررسی کنید؛ بکاپ ایمنی ساخته‌شده در `data/backups/` قابل استفاده برای تلاش بعدی است.
 
 ---
 
@@ -171,10 +193,11 @@ systemctl restart auto-node                  # بعد از تغییر .env
 | `سیستم‌عامل هدف باید Ubuntu باشد` | نود باید روی سرور Ubuntu نصب شود |
 | `پورت ... already in use` | پورت سرویس یا API اشغال است؛ پورت دیگری انتخاب کنید |
 | ربات بعد از ری‌استور بالا نمی‌آید | `systemctl status auto-node` و لاگ ژورنال را ببینید؛ بکاپ ایمنی در `data/backups/` است |
+| ربات روی هاست بالا نمی‌آید | `bash ~/auto-node/auto-node-host-ctl.sh logs` را ببینید؛ نسخه پایتون باید ۳.۱۰+ باشد و در صورت نیاز `PYTHON_BIN` بدهید |
 | دکمه‌های منوی قدیمی در تلگرام دیده می‌شوند | `/menu` را بفرستید تا منوی تازه ساخته شود |
 
 ---
 
 ## ساختار پروژه
 
-`bot.py` (منوها، FSM، بکاپ/ری‌استور)، `storage.py` (ذخیره‌سازی JSON)، `panel.py` و `rebecca_panel.py` (کلاینت‌های API)، `ssh_runner.py` (نصب از طریق SSH)، `monitor.py` (متریک‌ها)، `backup.py` (ساخت/اعتبارسنجی/بازیابی ZIP)، `install.sh` و `setup-vps.sh` (نصب روی VPS).
+`bot.py` (منوها، FSM، بکاپ/ری‌استور)، `storage.py` (ذخیره‌سازی JSON)، `panel.py` و `rebecca_panel.py` (کلاینت‌های API)، `ssh_runner.py` (نصب از طریق SSH)، `monitor.py` (متریک‌ها)، `backup.py` (ساخت/اعتبارسنجی/بازیابی ZIP)، `install.sh` و `setup-vps.sh` (نصب روی VPS)، `install-hosting.sh` (نصب روی هاست بدون root).

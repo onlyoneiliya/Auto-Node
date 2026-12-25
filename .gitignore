@@ -8,3 +8,5 @@ __pycache__/
 *.zip
 *.bak
 data/
+auto-node-host-run.sh
+auto-node-host-ctl.sh

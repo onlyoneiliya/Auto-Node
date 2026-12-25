@@ -47,6 +47,7 @@ Auto-Node/
 ├── auto-node.service     # systemd unit (Restart=always)
 ├── setup-vps.sh            # Idempotent VPS setup/sync script; preserves .env and data/
 ├── install.sh              # GitHub tarball download + one-step VPS installer
+├── install-hosting.sh      # One-step shared-hosting installer (no root/systemd)
 ├── README.md               # Full operator documentation (Persian)
 ├── REVIEW_PACKAGE.md       # This file
 ├── panel-test.py           # Full offline test suite (mocks only)
@@ -277,6 +278,7 @@ Run syntax checks before publishing or deploying:
 ```bash
 bash -n install.sh
 bash -n setup-vps.sh
+bash -n install-hosting.sh
 ```
 
 `install.sh` downloads a GitHub repository tarball, validates required inputs,
@@ -286,6 +288,18 @@ existing values, and starts/restarts the systemd service when credentials are
 present. `setup-vps.sh` is idempotent and never overwrites a live `.env` or
 `data/`. Do not run these destructive setup paths during review; use a
 disposable VPS or VM.
+
+`install-hosting.sh` is the no-root/no-systemd path for shared hosting. It
+downloads (or copies) the same source tree, validates `BOT_TOKEN`/`ADMIN_ID`
+with the same prompts, creates a local `venv` with Python 3.10+, writes `.env`
+(mode `0600`), and generates `auto-node-host-run.sh` plus
+`auto-node-host-ctl.sh` in the install directory. The runner restarts the bot
+after crashes or restore exit code 75; the control script supports
+`start|stop|restart|status|logs|watchdog`. If `crontab` exists, the installer
+adds one marked watchdog entry (unless `AUTO_NODE_SKIP_CRON=1`). It never
+overwrites an existing `.env` or `data/`. For automated review use
+`AUTO_NODE_NO_START=1 AUTO_NODE_SKIP_CRON=1` to avoid launching a live bot or
+touching cron.
 
 ## 5. Deployment and verification on a live VPS
 
@@ -334,7 +348,8 @@ Expected live checks after restart:
       `BACKUP_SCHEDULER_OK`, `BACKUP_HANDLERS_OK`, `MULTIPANEL_STORAGE_OK`,
       `MULTIPANEL_HANDLERS_OK`, `UI_NAVIGATION_AND_LOG_SECURITY_OK`,
       `ALL_PANEL_TESTS_OK`.
-- [ ] `bash -n install.sh` and `bash -n setup-vps.sh` succeed.
+- [ ] `bash -n install.sh`, `bash -n setup-vps.sh`, and
+      `bash -n install-hosting.sh` succeed.
 - [ ] Read `backup.py` restore validation order: no project/data write before
       full validation + safety backup creation.
 - [ ] Confirm Settings → `ری استور` and every backup/panel/Logs/admin/settings

@@ -4,7 +4,9 @@ Only the handful of calls the bot needs are implemented:
 
 * ``login``        POST /api/admin/token          (username + password -> bearer token)
 * ``create_node``  POST /api/node                 (register an installed node)
+* ``modify_node``  PUT  /api/node/{id}            (replace an existing node in place)
 * ``get_node``     GET  /api/node/{id}            (poll connection status)
+* ``list_nodes``   GET  /api/nodes                (pick an existing node)
 
 The panel requires a ``core_config_id`` when creating a node, but the bot
 resolves it silently: it tries the core list endpoints, then the core ids used
@@ -467,6 +469,58 @@ class PasarGuardPanel:
         if last_error is not None:
             raise last_error
         raise PanelError("پنل core مناسبی برای ثبت نود نپذیرفت.")
+
+    async def modify_node(
+        self,
+        node_id: int,
+        *,
+        name: Optional[str] = None,
+        address: Optional[str] = None,
+        port: Optional[int] = None,
+        api_port: Optional[int] = None,
+        server_ca: Optional[str] = None,
+        api_key: Optional[str] = None,
+        connection_type: Optional[str] = None,
+        keep_alive: Optional[int] = None,
+        core_config_id: Optional[int] = None,
+        usage_coefficient: Optional[float] = None,
+        status: Optional[str] = None,
+    ) -> PanelNode:
+        """Update an existing node in place; omitted fields are preserved."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if address is not None:
+            payload["address"] = address
+        if port is not None:
+            payload["port"] = int(port)
+        if api_port is not None:
+            payload["api_port"] = int(api_port)
+        if server_ca is not None:
+            payload["server_ca"] = server_ca.strip()
+        if api_key is not None:
+            payload["api_key"] = api_key
+        if connection_type is not None:
+            payload["connection_type"] = connection_type
+        if keep_alive is not None:
+            payload["keep_alive"] = int(keep_alive)
+        if core_config_id is not None:
+            payload["core_config_id"] = int(core_config_id)
+        if usage_coefficient is not None:
+            payload["usage_coefficient"] = float(usage_coefficient)
+        if status is not None:
+            payload["status"] = status
+        if not payload:
+            raise PanelError("هیچ تغییری برای ارسال به پنل مشخص نشده است.")
+        data = await self._authed(
+            "PUT", f"/api/node/{int(node_id)}", json_body=payload
+        )
+        node = _node_from_dict(data) if isinstance(data, dict) else None
+        if node is None:
+            raise PanelError(
+                "پنل پاسخی غیرمنتظره داد؛ نود تغییر کرد ولی مشخصاتش خوانده نشد."
+            )
+        return node
 
     async def get_node(self, node_id: int) -> Optional[PanelNode]:
         data = await self._authed("GET", f"/api/node/{int(node_id)}")

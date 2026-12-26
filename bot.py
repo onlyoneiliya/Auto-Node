@@ -71,6 +71,8 @@ from ssh_runner import (
     RebeccaRunner,
     RebeccaTarget,
     parse_host_port,
+    restore_rebecca_certificate,
+    swap_rebecca_certificate,
     validate_node_name,
     validate_port,
 )
@@ -2088,6 +2090,7 @@ async def cb_pg_panel(call: CallbackQuery, state: FSMContext) -> None:
             _panel_preview_text(result, panel),
             reply_markup=make_kb(
                 [("✅ ثبت در پنل", "pg:panel:go")],
+                [("♻️ جایگزینی نود دیگر در پنل", f"pg:replace:panel:{panel['id']}")],
                 [("⚙️ تنظیمات پنل", "panel:menu"), ("✖️ لغو", "panel:cancel")],
             ),
         )
@@ -2125,6 +2128,7 @@ async def cb_pg_panel_pick(call: CallbackQuery, state: FSMContext) -> None:
         _panel_preview_text(result, panel),
         reply_markup=make_kb(
             [("✅ ثبت در پنل", f"pg:panel:go:{panel['id']}")],
+            [("♻️ جایگزینی نود دیگر در پنل", f"pg:replace:panel:{panel['id']}")],
             [("🔁 انتخاب پنل دیگر", "pg:panel")],
             [("⚙️ تنظیمات پنل", "panel:menu"), ("✖️ لغو", "panel:cancel")],
         ),
@@ -2425,6 +2429,7 @@ async def cb_rb_panel(call: CallbackQuery, state: FSMContext) -> None:
             _rebecca_panel_preview_text(result, panel),
             reply_markup=make_kb(
                 [("✅ ثبت در پنل Rebecca", "rb:panel:go")],
+                [("♻️ جایگزینی نود دیگر Rebecca", f"rb:replace:panel:{panel['id']}")],
                 [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")],
             ),
         )
@@ -2436,6 +2441,7 @@ async def cb_rb_panel(call: CallbackQuery, state: FSMContext) -> None:
             + "\n\n<i>گواهی این نود از همین پنل صادر شده است؛ ثبت در همان پنل انجام می‌شود.</i>",
             reply_markup=make_kb(
                 [("✅ ثبت در پنل Rebecca", f"rb:panel:go:{issuing['id']}")],
+                [("♻️ جایگزینی نود دیگر Rebecca", f"rb:replace:panel:{issuing['id']}")],
                 [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")],
             ),
         )
@@ -2487,6 +2493,7 @@ async def cb_rb_panel_pick(call: CallbackQuery, state: FSMContext) -> None:
         _rebecca_panel_preview_text(result, panel),
         reply_markup=make_kb(
             [("✅ ثبت در پنل Rebecca", f"rb:panel:go:{panel['id']}")],
+            [("♻️ جایگزینی نود دیگر Rebecca", f"rb:replace:panel:{panel['id']}")],
             [("🔁 انتخاب پنل دیگر", "rb:panel")],
             [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")],
         ),
@@ -2691,6 +2698,1024 @@ async def cb_rb_panel_go(call: CallbackQuery, state: FSMContext) -> None:
             "پنل Rebecca نتوانست به نود وصل شود. پورت‌های Control/API روی سرور نود باید "
             "از پنل قابل دسترسی باشند (فایروال / Security Group)."
         )
+    await status.edit_text(text, reply_markup=followup_kb(chat_id))
+
+
+# --------------------------------------------------------------------------- #
+# Node replacement in panel (PasarGuard / Rebecca)
+# --------------------------------------------------------------------------- #
+
+
+def _node_ssh_password(chat_id: int, host: str, ssh_port: int) -> str:
+    session = SESSIONS.get(chat_id)
+    if (
+        session is not None
+        and session.password
+        and session.host == host
+        and int(session.ssh_port) == int(ssh_port)
+    ):
+        return session.password
+    saved = store.get_server(store.server_key(host, int(ssh_port)))
+    if saved and saved.get("password"):
+        return str(saved["password"])
+    return ""
+
+
+def _replace_panel_picker_text(kind: str) -> str:
+    title = "PasarGuard" if kind == "pasarguard" else "Rebecca"
+    lines = [
+        f"<b>♻️ انتخاب پنل {title} برای جایگزینی</b>",
+        "",
+        "پنلی که می‌خواهید نود قدیمی را در آن جایگزین کنید انتخاب کنید:",
+        "",
+    ]
+    for panel in store.configured_panels(kind):
+        lines.append(
+            f"• <b>{esc(panel['name'])}</b> (#<code>{panel['id']}</code>) — "
+            f"<code>{esc(panel['url'])}</code>"
+        )
+    return "\n".join(lines)
+
+
+def _replace_panel_unavailable_text(kind: str, owner: bool) -> str:
+    title = "PasarGuard" if kind == "pasarguard" else "Rebecca"
+    if owner:
+        return (
+            f"⚠️ <b>پنل {title} تنظیم نشده است</b>\n\n"
+            "برای جایگزینی نود، ابتدا آدرس، نام کاربری و رمز پنل را در بخش "
+            f"«⚙️ تنظیمات پنل {title}» ذخیره کنید."
+        )
+    return (
+        f"⚠️ پنل {title} روی ربات تنظیم نشده است؛ به مالک ربات بگویید تنظیمات پنل را وارد کند."
+    )
+
+
+def _replace_missing_panel_kb(kind: str) -> InlineKeyboardMarkup:
+    if kind == "pasarguard":
+        return make_kb(
+            [("⚙️ تنظیمات پنل", "panel:menu"), ("✖️ لغو", "panel:cancel")]
+        )
+    return make_kb(
+        [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")]
+    )
+
+
+def _replace_fail_kb(
+    kind: str, panel_id: int, retry_callback: str
+) -> InlineKeyboardMarkup:
+    if kind == "pasarguard":
+        return make_kb(
+            [("🔁 تلاش دوباره", retry_callback)],
+            [("🔁 انتخاب نود دیگر", f"pg:replace:panel:{panel_id}")],
+            [("⚙️ تنظیمات پنل", "panel:menu"), ("✖️ لغو", "panel:cancel")],
+        )
+    return make_kb(
+        [("🔁 تلاش دوباره", retry_callback)],
+        [("🔁 انتخاب نود دیگر", f"rb:replace:panel:{panel_id}")],
+        [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")],
+    )
+
+
+def _replace_node_pick_label(node: Any) -> str:
+    address = getattr(node, "address", "") or "—"
+    port = getattr(node, "service_port", None)
+    if port is None:
+        port = getattr(node, "port", 0)
+    name = getattr(node, "name", "")
+    node_id = getattr(node, "id", "?")
+    return f"♻️ {name} · {address}:{port} · #{node_id}"[:60]
+
+
+def _panel_status_icon(node_status: str) -> str:
+    return {
+        "connected": "🟢",
+        "connecting": "🟡",
+        "error": "🔴",
+        "disabled": "⚪️",
+        "limited": "🟠",
+    }.get(node_status, "⚪️")
+
+
+def _panel_status_advice(node_status: str, kind: str) -> str:
+    panel_name = "پنل PasarGuard" if kind == "pasarguard" else "پنل Rebecca"
+    if node_status == "connected":
+        return "نود به پنل وصل شد و آماده استفاده است."
+    if node_status == "connecting":
+        return (
+            f"{panel_name} در حال وصل شدن به نود است؛ چند لحظه بعد وضعیت نود را "
+            "در پنل بررسی کنید."
+        )
+    if node_status == "error":
+        ports = "سرویس/API" if kind == "pasarguard" else "Control/API"
+        return (
+            f"{panel_name} نتوانست به نود وصل شود. پورت‌های {ports} روی سرور نود باید "
+            "از پنل قابل دسترسی باشند (فایروال / Security Group)."
+        )
+    if node_status in ("disabled", "limited"):
+        return (
+            "وضعیت این نود در پنل غیرفعال یا محدود است و حفظ شده است؛ برای اتصال، "
+            "آن را در پنل فعال کنید."
+        )
+    return ""
+
+
+# --- PasarGuard replace (PUT /api/node/{id}) ------------------------------- #
+
+
+def _pg_replace_nodes_text(result: InstallResult, panel: dict) -> str:
+    lines = [
+        f"Node Name    : {result.node_name}",
+        f"Address      : {result.host}",
+        f"Service Port : {result.service_port}",
+        f"API Port     : {result.api_port}",
+        f"Panel        : {panel['name']}",
+        f"Panel URL    : {panel['url']}",
+    ]
+    return (
+        "<b>♻️ جایگزینی نود در پنل PasarGuard</b>\n\n"
+        "نود جدید آماده جایگزینی است:\n"
+        + pre_block("\n".join(lines))
+        + "\n\nنودی که باید با این نود جایگزین شود را انتخاب کنید:\n"
+        "<i>Node ID و تنظیمات نود قدیمی (از جمله Core) در پنل حفظ می‌شود و فقط "
+        "نام، آدرس، پورت‌ها، گواهی و API Key با مقادیر نود جدید عوض می‌شوند.</i>"
+    )
+
+
+def _pg_replace_nodes_kb(panel: dict, nodes: list[Any]) -> InlineKeyboardMarkup:
+    rows = [
+        [(_replace_node_pick_label(node), f"pg:replace:pick:{panel['id']}:{node.id}")]
+        for node in nodes
+    ]
+    rows.append([("🔄 به‌روزرسانی لیست", f"pg:replace:panel:{panel['id']}")])
+    rows.append([("⬅️ بازگشت", "pg:panel"), ("✖️ لغو", "panel:cancel")])
+    return make_kb(*rows)
+
+
+def _pg_replace_confirm_text(
+    result: InstallResult, panel: dict, old: Any
+) -> str:
+    old_lines = [
+        f"Node ID      : {old.id}",
+        f"Node Name    : {old.name}",
+        f"Address      : {old.address}",
+        f"Service Port : {old.port}",
+        f"API Port     : {old.api_port}",
+        f"Status       : {old.status or 'unknown'}",
+    ]
+    new_lines = [
+        f"Node Name    : {result.node_name}",
+        f"Address      : {result.host}",
+        f"Service Port : {result.service_port}",
+        f"API Port     : {result.api_port}",
+    ]
+    return (
+        "<b>♻️ تأیید جایگزینی نود در پنل PasarGuard</b>\n\n"
+        "<b>نود قدیمی (در پنل به‌روزرسانی می‌شود):</b>\n"
+        + pre_block("\n".join(old_lines))
+        + "\n\n<b>نود جدید:</b>\n"
+        + pre_block("\n".join(new_lines))
+        + "\n\n"
+        f"پنل: <b>{esc(panel['name'])}</b> (<code>{esc(panel['url'])}</code>)\n"
+        "<i>Node ID نود قدیمی حفظ می‌شود؛ نام، آدرس، پورت‌ها، گواهی و API Key با "
+        "مقادیر نود جدید جایگزین می‌شوند.</i>"
+    )
+
+
+@router.callback_query(F.data == "pg:replace")
+@router.callback_query(F.data.startswith("pg:replace:panel:"))
+async def cb_pg_replace(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    if not call.message:
+        return
+    await state.clear()
+    chat_id = call.message.chat.id
+    result = LAST_INSTALL.get(chat_id)
+    if result is None:
+        await call.message.answer(
+            "نودی برای جایگزینی در پنل در حافظه نیست. اول یک نود PasarGuard نصب کنید."
+        )
+        return
+    panels = store.configured_panels("pasarguard")
+    if not panels:
+        owner = is_owner(call.from_user.id)
+        await call.message.answer(
+            _replace_panel_unavailable_text("pasarguard", owner),
+            reply_markup=_replace_missing_panel_kb("pasarguard") if owner else None,
+        )
+        return
+    explicit_id: Optional[int] = None
+    if call.data.startswith("pg:replace:panel:"):
+        try:
+            explicit_id = int(call.data.split(":")[3])
+        except (IndexError, ValueError):
+            explicit_id = -1
+    default_panel = store.default_panel("pasarguard")
+    panel = _resolve_complete_panel(
+        "pasarguard",
+        panel_id=explicit_id,
+        preferred_id=(default_panel or {}).get("id"),
+    )
+    if panel is None:
+        if explicit_id is not None:
+            await call.message.answer(
+                "⚠️ پنل انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست.",
+                reply_markup=_pick_panel_kb("pasarguard", "pg:replace:panel"),
+            )
+        else:
+            await call.message.answer(
+                _replace_panel_picker_text("pasarguard"),
+                reply_markup=_pick_panel_kb("pasarguard", "pg:replace:panel"),
+            )
+        return
+    status = await call.message.answer(
+        "⏳ در حال دریافت لیست نودهای پنل PasarGuard…"
+    )
+    client = _panel_client_for(panel)
+    try:
+        nodes = await client.list_nodes()
+    except PanelError as exc:
+        await status.edit_text(
+            f"❌ <b>دریافت لیست نودها ناموفق بود</b>\n{esc(str(exc))}",
+            reply_markup=make_kb(
+                [("🔁 تلاش دوباره", f"pg:replace:panel:{panel['id']}")],
+                [("⚙️ تنظیمات پنل", "panel:menu"), ("✖️ لغو", "panel:cancel")],
+            ),
+        )
+        return
+    nodes = [node for node in nodes if (node.status or "").lower() != "deleted"]
+    if not nodes:
+        await status.edit_text(
+            "⚠️ در این پنل هیچ نودی برای جایگزینی وجود ندارد.",
+            reply_markup=make_kb(
+                [("🔄 به‌روزرسانی لیست", f"pg:replace:panel:{panel['id']}")],
+                [("⬅️ بازگشت", "pg:panel"), ("✖️ لغو", "panel:cancel")],
+            ),
+        )
+        return
+    await status.edit_text(
+        _pg_replace_nodes_text(result, panel),
+        reply_markup=_pg_replace_nodes_kb(panel, nodes),
+    )
+
+
+@router.callback_query(F.data.startswith("pg:replace:pick:"))
+async def cb_pg_replace_pick(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    if not call.message:
+        return
+    await state.clear()
+    chat_id = call.message.chat.id
+    result = LAST_INSTALL.get(chat_id)
+    if result is None:
+        await call.message.answer(
+            "نودی برای جایگزینی در پنل در حافظه نیست. اول یک نود PasarGuard نصب کنید."
+        )
+        return
+    parts = call.data.split(":")
+    if len(parts) != 5:
+        return
+    try:
+        panel_id = int(parts[3])
+        node_id = int(parts[4])
+    except (IndexError, ValueError):
+        return
+    panel = _resolve_complete_panel("pasarguard", panel_id=panel_id)
+    if panel is None:
+        await call.message.edit_text(
+            "⚠️ پنل انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست.",
+            reply_markup=_pick_panel_kb("pasarguard", "pg:replace:panel"),
+        )
+        return
+    client = _panel_client_for(panel)
+    try:
+        old = await client.get_node(node_id)
+    except PanelError as exc:
+        if exc.status == 404:
+            await call.message.edit_text(
+                "⚠️ نود انتخاب‌شده در پنل PasarGuard پیدا نشد؛ لیست را دوباره باز کنید.",
+                reply_markup=make_kb(
+                    [("🔁 انتخاب نود دیگر", f"pg:replace:panel:{panel['id']}")],
+                    [("✖️ لغو", "panel:cancel")],
+                ),
+            )
+            return
+        await call.message.edit_text(
+            f"❌ <b>دریافت اطلاعات نود ناموفق بود</b>\n{esc(str(exc))}",
+            reply_markup=make_kb(
+                [("🔁 تلاش دوباره", f"pg:replace:panel:{panel['id']}")],
+                [("✖️ لغو", "panel:cancel")],
+            ),
+        )
+        return
+    if old is None:
+        await call.message.edit_text(
+            "⚠️ نود انتخاب‌شده در پنل PasarGuard پیدا نشد؛ لیست را دوباره باز کنید.",
+            reply_markup=make_kb(
+                [("🔁 انتخاب نود دیگر", f"pg:replace:panel:{panel['id']}")],
+                [("✖️ لغو", "panel:cancel")],
+            ),
+        )
+        return
+    await call.message.edit_text(
+        _pg_replace_confirm_text(result, panel, old),
+        reply_markup=make_kb(
+            [("✅ بله، جایگزین کن", f"pg:replace:do:{panel['id']}:{old.id}")],
+            [
+                ("🔁 انتخاب نود دیگر", f"pg:replace:panel:{panel['id']}"),
+                ("✖️ لغو", "panel:cancel"),
+            ],
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("pg:replace:do:"))
+async def cb_pg_replace_do(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    if not call.message:
+        return
+    await state.clear()
+    chat_id = call.message.chat.id
+    result = LAST_INSTALL.get(chat_id)
+    if result is None:
+        await call.message.answer(
+            "نودی برای جایگزینی در پنل در حافظه نیست. اول یک نود PasarGuard نصب کنید."
+        )
+        return
+    parts = call.data.split(":")
+    if len(parts) != 5:
+        return
+    try:
+        panel_id = int(parts[3])
+        node_id = int(parts[4])
+    except (IndexError, ValueError):
+        return
+    panel = _resolve_complete_panel("pasarguard", panel_id=panel_id)
+    if panel is None:
+        await call.message.edit_text(
+            "⚠️ پنل انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست.",
+            reply_markup=_pick_panel_kb("pasarguard", "pg:replace:panel"),
+        )
+        return
+    if install_lock.locked():
+        await call.message.answer("⏳ یک عملیات دیگر در حال اجراست؛ کمی صبر کنید.")
+        return
+    retry_callback = call.data
+    status = call.message
+    await status.edit_text("⏳ در حال جایگزینی نود در پنل PasarGuard…")
+    client = _panel_client_for(panel)
+    entry = {
+        "action": "panel-replace",
+        "node_name": result.node_name,
+        "host": result.host,
+        "service_port": result.service_port,
+        "api_port": result.api_port,
+        "admin_id": chat_id,
+        "panel_id": panel["id"],
+        "panel_name": panel["name"],
+        "panel_url": panel["url"],
+        "replaced_node_id": node_id,
+    }
+    if not result.cert_pem.strip() or not result.api_key.strip():
+        msg = (
+            "گواهی یا API Key نود جدید در دسترس نیست؛ جایگزینی در پنل ممکن "
+            "نیست. نود جدید را دوباره نصب کنید."
+        )
+        store.add_history({**entry, "status": "failed", "error": msg})
+        await status.edit_text(
+            f"❌ <b>جایگزینی نود در پنل ناموفق بود</b>\n{esc(msg)}",
+            reply_markup=_replace_fail_kb("pasarguard", panel["id"], retry_callback),
+        )
+        return
+    async with install_lock:
+        old = None
+        try:
+            try:
+                old = await client.get_node(node_id)
+            except PanelError as exc:
+                if exc.status == 404:
+                    raise PanelError(
+                        "نود انتخاب‌شده در پنل پیدا نشد.", status=404
+                    ) from exc
+                raise
+            if old is None:
+                raise PanelError("نود انتخاب‌شده در پنل پیدا نشد.", status=404)
+            node = await client.modify_node(
+                node_id,
+                name=result.node_name,
+                address=result.host,
+                port=result.service_port,
+                api_port=result.api_port,
+                server_ca=result.cert_pem,
+                api_key=result.api_key,
+                connection_type="grpc",
+            )
+        except PanelError as exc:
+            msg = str(exc)
+            if exc.status == 409:
+                msg = (
+                    f'نودی با نام «{result.node_name}» از قبل در پنل وجود دارد '
+                    f'({exc.detail or msg}). برای جایگزینی، نود قدیمی را با نام '
+                    "دیگری جایگزین کنید یا نام نود جدید را تغییر دهید."
+                )
+            log.warning(
+                "panel replace failed for %s (node %s): %s",
+                result.node_name, node_id, msg,
+            )
+            store.add_history(
+                {
+                    **entry,
+                    "status": "failed",
+                    "replaced_node_name": old.name if old else "",
+                    "error": msg[:300],
+                }
+            )
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("pasarguard", panel["id"], retry_callback),
+            )
+            return
+        await status.edit_text(
+            f"♻️ نود <code>{node.id}</code> در پنل به‌روزرسانی شد؛ "
+            "در حال بررسی اتصال…"
+        )
+        if (node.status or "").lower() in ("disabled", "limited"):
+            final = node
+        else:
+            final = await client.wait_connected(node.id, timeout=15.0)
+
+    node_status = (final.status if final else node.status) or "unknown"
+    node_message = (final.message if final else node.message) or ""
+    icon = _panel_status_icon(node_status)
+    store.add_history(
+        {
+            **entry,
+            "status": "ok",
+            "panel_node_id": node.id,
+            "node_status": node_status,
+            "replaced_node_id": old.id if old else node_id,
+            "replaced_node_name": old.name if old else "",
+            "previous_address": old.address if old else "",
+            "previous_port": old.port if old else 0,
+            "previous_api_port": old.api_port if old else 0,
+        }
+    )
+    log.info(
+        "PasarGuard panel node %s (%s) replaced with %s in panel %s: id=%s status=%s",
+        old.id if old else node_id, old.name if old else "?",
+        result.node_name, panel["id"], node.id, node_status,
+    )
+    LAST_INSTALL.pop(chat_id, None)
+    try:
+        store.pop_last_install(chat_id)
+    except Exception:  # noqa: BLE001
+        log.exception("could not clear persisted pending install")
+    detail_lines = [
+        f"Node ID      : {node.id}",
+        f"Node Name    : {result.node_name}",
+    ]
+    if old is not None and old.name and old.name != node.name:
+        detail_lines.append(f"Old Name     : {old.name}")
+    detail_lines += [
+        f"Address      : {result.host}",
+        f"Service Port : {result.service_port}",
+        f"API Port     : {result.api_port}",
+        "Protocol     : grpc",
+        f"Panel        : {panel['name']}",
+        f"Status       : {node_status} {icon}",
+    ]
+    if node_message:
+        detail_lines.append(f"Message      : {node_message[:200]}")
+    text = (
+        "♻️ <b>نود در پنل PasarGuard جایگزین شد</b>\n"
+        + pre_block("\n".join(detail_lines))
+        + "\n\n"
+    )
+    advice = _panel_status_advice(node_status, "pasarguard")
+    if advice:
+        text += advice
+    await status.edit_text(text, reply_markup=followup_kb(chat_id))
+
+
+# --- Rebecca replace (PUT /api/node/{id} + old node certificate) ----------- #
+
+
+def _rb_replace_nodes_text(result: RebeccaResult, panel: dict) -> str:
+    lines = [
+        f"Node Name    : {result.node_name}",
+        f"Address      : {result.host}",
+        f"Control Port : {result.service_port}",
+        f"API Port     : {result.api_port}",
+        f"Panel        : {panel['name']}",
+        f"Panel URL    : {panel['url']}",
+    ]
+    return (
+        "<b>♻️ جایگزینی نود در پنل Rebecca</b>\n\n"
+        "نود جدید آماده جایگزینی است:\n"
+        + pre_block("\n".join(lines))
+        + "\n\nنودی که باید با این نود جایگزین شود را انتخاب کنید:\n"
+        "<i>Node ID نود قدیمی حفظ می‌شود. گواهی و کلید خصوصی نود قدیمی به‌صورت "
+        "خودکار از پنل Rebecca خوانده و روی سرور نود جدید نصب می‌شود؛ سپس نام، "
+        "آدرس و پورت‌های همان نود در پنل به‌روزرسانی می‌شوند.</i>"
+    )
+
+
+def _rb_replace_nodes_kb(panel: dict, nodes: list[Any]) -> InlineKeyboardMarkup:
+    rows = []
+    for node in nodes:
+        prefix = "" if (node.certificate and node.certificate_key) else "⚠️ "
+        rows.append(
+            [
+                (
+                    (prefix + _replace_node_pick_label(node))[:60],
+                    f"rb:replace:pick:{panel['id']}:{node.id}",
+                )
+            ]
+        )
+    rows.append([("🔄 به‌روزرسانی لیست", f"rb:replace:panel:{panel['id']}")])
+    rows.append([("⬅️ بازگشت", "rb:panel"), ("✖️ لغو", "rbpanel:cancel")])
+    return make_kb(*rows)
+
+
+def _rb_replace_confirm_text(
+    result: RebeccaResult, panel: dict, old: Any
+) -> str:
+    old_lines = [
+        f"Node ID      : {old.id}",
+        f"Node Name    : {old.name}",
+        f"Address      : {old.address}",
+        f"Control Port : {old.service_port}",
+        f"API Port     : {old.api_port}",
+        f"Status       : {old.status or 'unknown'}",
+    ]
+    new_lines = [
+        f"Node Name    : {result.node_name}",
+        f"Address      : {result.host}",
+        f"Control Port : {result.service_port}",
+        f"API Port     : {result.api_port}",
+    ]
+    return (
+        "<b>♻️ تأیید جایگزینی نود در پنل Rebecca</b>\n\n"
+        "<b>نود قدیمی (در پنل به‌روزرسانی می‌شود):</b>\n"
+        + pre_block("\n".join(old_lines))
+        + "\n\n<b>نود جدید:</b>\n"
+        + pre_block("\n".join(new_lines))
+        + "\n\n"
+        f"پنل: <b>{esc(panel['name'])}</b> (<code>{esc(panel['url'])}</code>)\n"
+        "<i>Node ID نود قدیمی حفظ می‌شود. گواهی و کلید خصوصی نود قدیمی به‌صورت "
+        "خودکار از پنل Rebecca خوانده و روی سرور نود جدید نصب می‌شود تا اتصال پنل "
+        "حفظ شود؛ سپس نام، آدرس و پورت‌های همان نود در پنل به‌روزرسانی می‌شوند. "
+        "در صورت خطای به‌روزرسانی پنل، گواهی قبلی سرور جدید بازگردانده می‌شود.</i>"
+    )
+
+
+@router.callback_query(F.data == "rb:replace")
+@router.callback_query(F.data.startswith("rb:replace:panel:"))
+async def cb_rb_replace(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    if not call.message:
+        return
+    await state.clear()
+    chat_id = call.message.chat.id
+    result = LAST_REBECCA.get(chat_id)
+    if result is None:
+        await call.message.answer(
+            "نودی برای جایگزینی در پنل Rebecca در حافظه نیست. اول یک نود Rebecca نصب کنید."
+        )
+        return
+    panels = store.configured_panels("rebecca")
+    if not panels:
+        owner = is_owner(call.from_user.id)
+        await call.message.answer(
+            _replace_panel_unavailable_text("rebecca", owner),
+            reply_markup=_replace_missing_panel_kb("rebecca") if owner else None,
+        )
+        return
+    explicit_id: Optional[int] = None
+    if call.data.startswith("rb:replace:panel:"):
+        try:
+            explicit_id = int(call.data.split(":")[3])
+        except (IndexError, ValueError):
+            explicit_id = -1
+    default_panel = store.default_panel("rebecca")
+    panel = _resolve_complete_panel(
+        "rebecca",
+        panel_id=explicit_id,
+        preferred_id=(default_panel or {}).get("id"),
+    )
+    if panel is None:
+        if explicit_id is not None:
+            await call.message.answer(
+                "⚠️ پنل Rebecca انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست.",
+                reply_markup=_pick_panel_kb("rebecca", "rb:replace:panel"),
+            )
+        else:
+            await call.message.answer(
+                _replace_panel_picker_text("rebecca"),
+                reply_markup=_pick_panel_kb("rebecca", "rb:replace:panel"),
+            )
+        return
+    status = await call.message.answer(
+        "⏳ در حال دریافت لیست نودهای پنل Rebecca…"
+    )
+    client = _rebecca_panel_client_for(panel)
+    try:
+        nodes = await client.list_nodes()
+    except PanelError as exc:
+        await status.edit_text(
+            f"❌ <b>دریافت لیست نودها ناموفق بود</b>\n{esc(str(exc))}",
+            reply_markup=make_kb(
+                [("🔁 تلاش دوباره", f"rb:replace:panel:{panel['id']}")],
+                [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")],
+            ),
+        )
+        return
+    nodes = [node for node in nodes if (node.status or "").lower() != "deleted"]
+    if not nodes:
+        await status.edit_text(
+            "⚠️ در این پنل Rebecca هیچ نودی برای جایگزینی وجود ندارد.",
+            reply_markup=make_kb(
+                [("🔄 به‌روزرسانی لیست", f"rb:replace:panel:{panel['id']}")],
+                [("⬅️ بازگشت", "rb:panel"), ("✖️ لغو", "rbpanel:cancel")],
+            ),
+        )
+        return
+    await status.edit_text(
+        _rb_replace_nodes_text(result, panel),
+        reply_markup=_rb_replace_nodes_kb(panel, nodes),
+    )
+
+
+@router.callback_query(F.data.startswith("rb:replace:pick:"))
+async def cb_rb_replace_pick(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    if not call.message:
+        return
+    await state.clear()
+    chat_id = call.message.chat.id
+    result = LAST_REBECCA.get(chat_id)
+    if result is None:
+        await call.message.answer(
+            "نودی برای جایگزینی در پنل Rebecca در حافظه نیست. اول یک نود Rebecca نصب کنید."
+        )
+        return
+    parts = call.data.split(":")
+    if len(parts) != 5:
+        return
+    try:
+        panel_id = int(parts[3])
+        node_id = int(parts[4])
+    except (IndexError, ValueError):
+        return
+    panel = _resolve_complete_panel("rebecca", panel_id=panel_id)
+    if panel is None:
+        await call.message.edit_text(
+            "⚠️ پنل Rebecca انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست.",
+            reply_markup=_pick_panel_kb("rebecca", "rb:replace:panel"),
+        )
+        return
+    client = _rebecca_panel_client_for(panel)
+    try:
+        nodes = await client.list_nodes()
+    except PanelError as exc:
+        await call.message.edit_text(
+            f"❌ <b>دریافت اطلاعات نود ناموفق بود</b>\n{esc(str(exc))}",
+            reply_markup=make_kb(
+                [("🔁 تلاش دوباره", f"rb:replace:panel:{panel['id']}")],
+                [("⚙️ تنظیمات پنل Rebecca", "rbpanel:menu"), ("✖️ لغو", "rbpanel:cancel")],
+            ),
+        )
+        return
+    old = next(
+        (n for n in nodes if n.id == node_id and (n.status or "").lower() != "deleted"),
+        None,
+    )
+    if old is None:
+        await call.message.edit_text(
+            "⚠️ نود انتخاب‌شده در پنل Rebecca پیدا نشد؛ لیست را دوباره باز کنید.",
+            reply_markup=make_kb(
+                [("🔁 انتخاب نود دیگر", f"rb:replace:panel:{panel['id']}")],
+                [("✖️ لغو", "rbpanel:cancel")],
+            ),
+        )
+        return
+    if not old.certificate.strip() or not old.certificate_key.strip():
+        await call.message.edit_text(
+            "⚠️ پنل Rebecca گواهی یا کلید خصوصی این نود را برنگرداند؛ جایگزینی بدون "
+            "این گواهی ممکن نیست. نود دیگری را انتخاب کنید یا پنل Rebecca را به‌روزرسانی کنید.",
+            reply_markup=make_kb(
+                [("🔁 انتخاب نود دیگر", f"rb:replace:panel:{panel['id']}")],
+                [("✖️ لغو", "rbpanel:cancel")],
+            ),
+        )
+        return
+    await call.message.edit_text(
+        _rb_replace_confirm_text(result, panel, old),
+        reply_markup=make_kb(
+            [("✅ بله، جایگزین کن", f"rb:replace:do:{panel['id']}:{old.id}")],
+            [
+                ("🔁 انتخاب نود دیگر", f"rb:replace:panel:{panel['id']}"),
+                ("✖️ لغو", "rbpanel:cancel"),
+            ],
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("rb:replace:do:"))
+async def cb_rb_replace_do(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    if not call.message:
+        return
+    await state.clear()
+    chat_id = call.message.chat.id
+    result = LAST_REBECCA.get(chat_id)
+    if result is None:
+        await call.message.answer(
+            "نودی برای جایگزینی در پنل Rebecca در حافظه نیست. اول یک نود Rebecca نصب کنید."
+        )
+        return
+    parts = call.data.split(":")
+    if len(parts) != 5:
+        return
+    try:
+        panel_id = int(parts[3])
+        node_id = int(parts[4])
+    except (IndexError, ValueError):
+        return
+    panel = _resolve_complete_panel("rebecca", panel_id=panel_id)
+    if panel is None:
+        await call.message.edit_text(
+            "⚠️ پنل Rebecca انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست.",
+            reply_markup=_pick_panel_kb("rebecca", "rb:replace:panel"),
+        )
+        return
+    if install_lock.locked():
+        await call.message.answer("⏳ یک عملیات دیگر در حال اجراست؛ کمی صبر کنید.")
+        return
+    retry_callback = call.data
+    status = call.message
+    await status.edit_text("⏳ در حال آماده‌سازی جایگزینی نود در پنل Rebecca…")
+    entry = {
+        "action": "rebecca-panel-replace",
+        "node_name": result.node_name,
+        "host": result.host,
+        "service_port": result.service_port,
+        "api_port": result.api_port,
+        "admin_id": chat_id,
+        "panel_id": panel["id"],
+        "panel_name": panel["name"],
+        "panel_url": panel["url"],
+        "replaced_node_id": node_id,
+    }
+    password = _node_ssh_password(chat_id, result.host, result.ssh_port)
+    if not password:
+        msg = (
+            "رمز SSH سرور نود جدید در دسترس نیست؛ برای انتقال گواهی نود قدیمی "
+            "به سرور جدید، رمز سرور باید ذخیره شده باشد. سرور را از «🖥 سرورها» "
+            "یا با نصب دوباره ثبت کنید."
+        )
+        store.add_history({**entry, "status": "failed", "error": msg[:300]})
+        await status.edit_text(
+            f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+            reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+        )
+        return
+    client = _rebecca_panel_client_for(panel)
+    async with install_lock:
+        try:
+            nodes = await client.list_nodes()
+        except PanelError as exc:
+            msg = str(exc)
+            log.warning(
+                "Rebecca panel replace list failed for %s: %s", result.node_name, msg
+            )
+            store.add_history({**entry, "status": "failed", "error": msg[:300]})
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        old = next(
+            (
+                n
+                for n in nodes
+                if n.id == node_id and (n.status or "").lower() != "deleted"
+            ),
+            None,
+        )
+        if old is None:
+            msg = "نود انتخاب‌شده در پنل Rebecca پیدا نشد."
+            store.add_history({**entry, "status": "failed", "error": msg})
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        cert_pem = old.certificate.strip()
+        key_pem = old.certificate_key.strip()
+        if not cert_pem or not key_pem:
+            msg = (
+                "پنل Rebecca گواهی یا کلید خصوصی نود قدیمی را برنگرداند؛ "
+                "جایگزینی بدون این گواهی ممکن نیست."
+            )
+            log.warning(
+                "Rebecca panel node %s has no stored certificate pair", node_id
+            )
+            store.add_history(
+                {
+                    **entry,
+                    "status": "failed",
+                    "replaced_node_name": old.name,
+                    "error": msg,
+                }
+            )
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        problem = rebecca_bundle_error(cert_pem + "\n" + key_pem + "\n")
+        if problem:
+            log.warning(
+                "Rebecca panel node %s certificate pair rejected: %s", node_id, problem
+            )
+            store.add_history(
+                {
+                    **entry,
+                    "status": "failed",
+                    "replaced_node_name": old.name,
+                    "error": "گواهی/کلید نود قدیمی قابل استفاده نیست: " + problem[:200],
+                }
+            )
+            await status.edit_text(
+                "❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n"
+                "گواهی/کلید نود قدیمی قابل استفاده نیست:\n" + problem,
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        target = RebeccaTarget(
+            node_name=result.node_name,
+            host=result.host,
+            ssh_port=result.ssh_port,
+            password=password,
+            channel=result.channel,
+            service_port=result.service_port,
+            api_port=result.api_port,
+        )
+        try:
+            await status.edit_text(
+                "⏳ در حال انتقال گواهی و کلید نود قدیمی به سرور جدید…"
+            )
+            backup = await swap_rebecca_certificate(target, cert_pem, key_pem)
+        except RebeccaError as exc:
+            msg = str(exc)
+            log.warning(
+                "Rebecca cert transfer failed for %s: %s", result.node_name, msg
+            )
+            store.add_history(
+                {
+                    **entry,
+                    "status": "failed",
+                    "replaced_node_name": old.name,
+                    "error": msg[:300],
+                }
+            )
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - never crash the bot
+            msg = repr(exc)
+            log.exception("unexpected Rebecca cert transfer failure")
+            store.add_history(
+                {
+                    **entry,
+                    "status": "failed",
+                    "replaced_node_name": old.name,
+                    "error": msg[:300],
+                }
+            )
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        try:
+            await status.edit_text(
+                "♻️ گواهی منتقل شد؛ در حال به‌روزرسانی نود در پنل Rebecca…"
+            )
+            node = await client.update_node(
+                node_id,
+                name=result.node_name,
+                address=result.host,
+                port=result.service_port,
+                api_port=result.api_port,
+            )
+        except Exception as exc:  # noqa: BLE001 - roll back the certificate
+            msg = str(exc) if isinstance(exc, PanelError) else repr(exc)
+            if isinstance(exc, PanelError) and exc.status == 409:
+                msg = (
+                    f'نودی با نام «{result.node_name}» از قبل در پنل Rebecca وجود دارد '
+                    f'({exc.detail or msg}). برای جایگزینی، نود قدیمی را با نام '
+                    "دیگری جایگزین کنید یا نام نود جدید را تغییر دهید."
+                )
+            log.warning(
+                "Rebecca panel replace failed for %s (node %s): %s",
+                result.node_name, node_id, msg,
+            )
+            restored: Optional[bool] = None
+            if isinstance(exc, PanelError) and exc.status is not None:
+                try:
+                    await restore_rebecca_certificate(target, backup)
+                    restored = True
+                except Exception as rollback_exc:  # noqa: BLE001
+                    restored = False
+                    log.exception(
+                        "could not restore new node certificate after Rebecca panel failure"
+                    )
+                    msg += (
+                        "؛ بازگردانی گواهی قبلی سرور جدید ناموفق بود: "
+                        + str(rollback_exc)[:200]
+                    )
+            else:
+                # Timeout/network failures leave the panel update outcome unknown.
+                # Restoring the new server's own certificate here could break the
+                # panel connection if the update actually committed.
+                msg += (
+                    "؛ نتیجه درخواست به‌روزرسانی پنل نامشخص است، بنابراین گواهی "
+                    "فعلی سرور جدید تغییر داده نشد. وضعیت نود را در پنل Rebecca "
+                    "بررسی کنید."
+                )
+            store.add_history(
+                {
+                    **entry,
+                    "status": "failed",
+                    "replaced_node_name": old.name,
+                    "error": msg[:300],
+                    "cert_restored": restored,
+                }
+            )
+            await status.edit_text(
+                f"❌ <b>جایگزینی نود در پنل Rebecca ناموفق بود</b>\n{esc(msg)}",
+                reply_markup=_replace_fail_kb("rebecca", panel["id"], retry_callback),
+            )
+            return
+        await status.edit_text(
+            f"♻️ نود <code>{node.id}</code> در پنل Rebecca به‌روزرسانی شد؛ "
+            "در حال بررسی اتصال…"
+        )
+        if (node.status or "").lower() in ("disabled", "limited"):
+            final = node
+        else:
+            final = await client.wait_connected(node.id, timeout=15.0)
+
+    node_status = (final.status if final else node.status) or "unknown"
+    node_message = (final.message if final else node.message) or ""
+    icon = _panel_status_icon(node_status)
+    store.add_history(
+        {
+            **entry,
+            "status": "ok",
+            "panel_node_id": node.id,
+            "node_status": node_status,
+            "replaced_node_name": old.name,
+            "previous_address": old.address,
+            "previous_port": old.service_port,
+            "previous_api_port": old.api_port,
+        }
+    )
+    log.info(
+        "Rebecca panel node %s (%s) replaced with %s in panel %s: id=%s status=%s",
+        old.id, old.name, result.node_name, panel["id"], node.id, node_status,
+    )
+    LAST_REBECCA.pop(chat_id, None)
+    try:
+        store.pop_last_install(chat_id, kind="rebecca")
+    except Exception:  # noqa: BLE001
+        log.exception("could not clear persisted pending Rebecca install")
+    detail_lines = [
+        f"Node ID      : {node.id}",
+        f"Node Name    : {result.node_name}",
+    ]
+    if old.name and old.name != node.name:
+        detail_lines.append(f"Old Name     : {old.name}")
+    detail_lines += [
+        f"Address      : {result.host}",
+        f"Control Port : {result.service_port}",
+        f"API Port     : {result.api_port}",
+        f"Panel        : {panel['name']}",
+        f"Status       : {node_status} {icon}",
+    ]
+    if node_message:
+        detail_lines.append(f"Message      : {node_message[:200]}")
+    text = (
+        "♻️ <b>نود در پنل Rebecca جایگزین شد</b>\n"
+        + pre_block("\n".join(detail_lines))
+        + "\n\n"
+    )
+    advice = _panel_status_advice(node_status, "rebecca")
+    if advice:
+        text += advice
     await status.edit_text(text, reply_markup=followup_kb(chat_id))
 
 

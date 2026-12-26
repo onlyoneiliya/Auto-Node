@@ -6,8 +6,9 @@ Only the handful of calls the bot needs are implemented:
 * ``create_pending_certificate`` POST /api/node/certificate/new
                                                   (panel-generated node cert/key + one-time token)
 * ``create_node``  POST /api/node                 (register an installed node)
+* ``update_node``  PUT  /api/node/{id}            (replace an existing node in place)
 * ``get_node``     GET  /api/node/{id}            (poll connection status)
-* ``list_nodes``   GET  /api/nodes                (inspect registered nodes)
+* ``list_nodes``   GET  /api/nodes                (inspect registered nodes + node cert)
 
 Rebecca stores a node's certificate and private key as a matching pair and uses
 that same pair both as the pinned server certificate and as the client
@@ -50,6 +51,8 @@ class RebeccaPanelNode:
     api_port: int
     status: str
     message: str = ""
+    certificate: str = ""
+    certificate_key: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -315,6 +318,42 @@ class RebeccaPanel:
             )
         return node
 
+    async def update_node(
+        self,
+        node_id: int,
+        *,
+        name: Optional[str] = None,
+        address: Optional[str] = None,
+        port: Optional[int] = None,
+        api_port: Optional[int] = None,
+    ) -> RebeccaPanelNode:
+        """Update an existing node in place; omitted fields are preserved.
+
+        Rebecca's ``PUT /api/node/{id}`` does not accept a certificate or key,
+        so the certificate pair stored on the node is intentionally untouched.
+        """
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if address is not None:
+            payload["address"] = address
+        if port is not None:
+            payload["port"] = int(port)
+            payload["control_port"] = int(port)
+        if api_port is not None:
+            payload["api_port"] = int(api_port)
+        if not payload:
+            raise PanelError("هیچ تغییری برای ارسال به پنل Rebecca مشخص نشده است.")
+        data = await self._authed(
+            "PUT", f"/api/node/{int(node_id)}", json_body=payload
+        )
+        node = _node_from_dict(data) if isinstance(data, dict) else None
+        if node is None:
+            raise PanelError(
+                "پنل Rebecca پاسخی غیرمنتظره داد؛ نود تغییر کرد ولی مشخصاتش خوانده نشد."
+            )
+        return node
+
     async def get_node(self, node_id: int) -> Optional[RebeccaPanelNode]:
         data = await self._authed("GET", f"/api/node/{int(node_id)}")
         return _node_from_dict(data) if isinstance(data, dict) else None
@@ -354,6 +393,12 @@ def _node_from_dict(data: dict[str, Any]) -> Optional[RebeccaPanelNode]:
         api_port = int(data.get("api_port") or 0)
     except (TypeError, ValueError):
         api_port = 0
+    certificate = str(
+        data.get("node_certificate") or data.get("certificate") or ""
+    ).strip()
+    certificate_key = str(
+        data.get("node_certificate_key") or data.get("certificate_key") or ""
+    ).strip()
     return RebeccaPanelNode(
         id=node_id,
         name=str(data.get("name") or ""),
@@ -362,5 +407,7 @@ def _node_from_dict(data: dict[str, Any]) -> Optional[RebeccaPanelNode]:
         api_port=api_port,
         status=str(data.get("status") or ""),
         message=str(data.get("message") or ""),
+        certificate=certificate,
+        certificate_key=certificate_key,
         raw=data,
     )

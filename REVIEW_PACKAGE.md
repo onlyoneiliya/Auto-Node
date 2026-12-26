@@ -10,7 +10,8 @@ credentials.
 A private, single-owner Telegram bot (`aiogram` 3, Python 3.10+) that installs
 and manages PasarGuard and Rebecca nodes on remote Ubuntu servers over SSH.
 It also monitors stored servers, keeps multi-panel PasarGuard/Rebecca
-settings, and sends automatic ZIP backups to the bot owner with a guarded
+settings, can replace an existing panel node in place with a freshly installed
+node, and sends automatic ZIP backups to the bot owner with a guarded
 restore flow.
 
 The public GitHub edition is limited to the node installer, multi-panel
@@ -95,6 +96,8 @@ REBECCA_HANDLERS_OK
 MULTIPANEL_STORAGE_OK
 MULTIPANEL_HANDLERS_OK
 UI_NAVIGATION_AND_LOG_SECURITY_OK
+REBECCA_CERT_SWAP_OK
+PANEL_REPLACE_OK
 ALL_PANEL_TESTS_OK
 ```
 
@@ -107,6 +110,9 @@ The suite deliberately exercises failure paths. You will see lines such as:
 - `panel register failed for ...` / `Rebecca panel register failed ...` — mock
   panel 409/401 negative tests.
 - `Rebecca certificate token rejected ... retrying with node certificate/key`.
+- `panel replace failed for ...` / `Rebecca panel replace failed ...` and the
+  rollback-failure traceback `بازگردانی تست شکست خورد` — mock replacement
+  failure/rollback paths.
 - `UserWarning: Duplicate name: 'bot.py'` — the duplicate-entry ZIP test.
 - `backup restore failed: ... ZIP ...` — invalid restore test.
 
@@ -271,7 +277,35 @@ None of these are test failures. The process must exit with code `0` and print
 covering the pre-existing single-panel flows, URL normalization (`/dashboard`),
 panel clients, resume bundle validation, and Telegram handlers.
 
-### 4.8 Shell installers
+### 4.8 Node replacement in panel (`REBECCA_CERT_SWAP_OK`, `PANEL_REPLACE_OK`)
+
+- PasarGuard client `modify_node` sends `PUT /api/node/{id}` with only the new
+  name/address/ports/certificate/API key/connection type, preserves
+  `core_config_id` and `disabled`/`limited` status, retries after `401`, and
+  surfaces `404`/`409`/`422` errors without leaking the API key.
+- Rebecca client `update_node` sends `PUT /api/node/{id}` with
+  `name/address/port/control_port/api_port` and no certificate fields; the panel
+  stored certificate pair stays unchanged. `list_nodes` exposes the node
+  certificate pair for the replacement flow.
+- Rebecca SSH certificate helpers validate PEM input before connecting, keep the
+  previous pair as a backup, install the old node pair on the new server with
+  restricted permissions, restart and verify the service, and restore the
+  original new-server pair if installation or restart fails.
+- Bot previews for both panel types expose the replace entry. Pickers exclude
+  `deleted` nodes, handle empty lists/errors, and flag Rebecca nodes missing a
+  certificate pair. Confirmation screens show old vs new details without
+  certificates, private keys, API keys, or passwords.
+- PasarGuard replacement preserves Node ID/Core/disabled status, records safe
+  install history, clears pending registration on success, and handles missing
+  cert/API key, 409 duplicate names, and panel failures with retry buttons.
+- Rebecca replacement installs the old node pair on the new server first, then
+  updates the node in place. Definitive panel errors trigger restoring the
+  new-server backup pair; ambiguous errors (no HTTP status) leave the pair
+  untouched and warn the owner/admin. Missing SSH password is recorded as failed
+  history without swapping or calling the panel. History/logs/messages never
+  contain private keys, API keys, or passwords.
+
+### 4.9 Shell installers
 
 Run syntax checks before publishing or deploying:
 

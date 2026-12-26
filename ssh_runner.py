@@ -654,6 +654,201 @@ class RebeccaResult:
     cert_panel_id: int = 0
 
 
+@dataclass(slots=True)
+class RebeccaCertificateBackup:
+    """The certificate pair a node used before it was replaced."""
+
+    node_name: str
+    host: str
+    ssh_port: int
+    cert_pem: str
+    key_pem: str
+
+
+async def _open_rebecca_ssh(target: RebeccaTarget) -> asyncssh.SSHClientConnection:
+    try:
+        return await asyncssh.connect(
+            target.host,
+            port=target.ssh_port,
+            username="root",
+            password=target.password,
+            known_hosts=None,
+            connect_timeout=CONNECT_TIMEOUT,
+            login_timeout=LOGIN_TIMEOUT,
+            keepalive_interval=15,
+            keepalive_count_max=6,
+            preferred_auth=["password", "keyboard-interactive"],
+        )
+    except (asyncssh.Error, OSError) as exc:
+        raise RebeccaError(f"اتصال SSH برقرار نشد: {exc}") from exc
+
+
+async def _rebecca_ssh_run(
+    conn: asyncssh.SSHClientConnection, command: str, timeout: float = QUICK_CMD_TIMEOUT
+) -> tuple[str, str, int]:
+    result = await conn.run(
+        f"{SHELL_ENV}{command}",
+        check=False,
+        timeout=timeout,
+        stdin=asyncssh.DEVNULL,
+        encoding="utf-8",
+    )
+    return (
+        result.stdout or "",
+        result.stderr or "",
+        result.exit_status if result.exit_status is not None else 0,
+    )
+
+
+def _normalize_rebecca_pem(value: str, marker: str) -> str:
+    text = (value or "").strip()
+    if not text or marker not in text:
+        raise RebeccaError(
+            "گواهی یا کلید خصوصی نود برای انتقال به سرور جدید معتبر نیست."
+        )
+    return text + "\n"
+
+
+async def _rebecca_install_cert_pair(
+    conn: asyncssh.SSHClientConnection,
+    target: RebeccaTarget,
+    cert_pem: str,
+    key_pem: str,
+) -> None:
+    cert_b64 = base64.b64encode(cert_pem.encode()).decode()
+    key_b64 = base64.b64encode(key_pem.encode()).decode()
+    tmp_cert = f"/tmp/rebecca-cert-{target.node_name}.new"
+    tmp_key = f"/tmp/rebecca-key-{target.node_name}.new"
+    command = (
+        f"mkdir -p {shlex.quote(target.data_dir)} && "
+        f"echo {cert_b64} | base64 -d > {shlex.quote(tmp_cert)} && "
+        f"echo {key_b64} | base64 -d > {shlex.quote(tmp_key)} && "
+        f"chmod 600 {shlex.quote(tmp_cert)} {shlex.quote(tmp_key)} && "
+        f"install -m 0644 {shlex.quote(tmp_cert)} {shlex.quote(target.cert_path)} && "
+        f"install -m 0600 {shlex.quote(tmp_key)} {shlex.quote(target.key_path)}; "
+        f"rc=$?; rm -f {shlex.quote(tmp_cert)} {shlex.quote(tmp_key)}; exit $rc"
+    )
+    _, stderr, rc = await _rebecca_ssh_run(conn, command)
+    if rc != 0:
+        raise RebeccaError(
+            "نوشتن گواهی و کلید خصوصی روی سرور نود جدید ناموفق بود: "
+            + (stderr.strip()[-400:] or f"کد خطای {rc}")
+        )
+
+
+async def _rebecca_restart_service(
+    conn: asyncssh.SSHClientConnection, target: RebeccaTarget
+) -> None:
+    service = shlex.quote(target.service_name)
+    _, stderr, rc = await _rebecca_ssh_run(
+        conn, f"systemctl restart {service}", timeout=120.0
+    )
+    if rc != 0:
+        raise RebeccaError(
+            f"ری‌استارت سرویس {target.service_name} ناموفق بود: "
+            + (stderr.strip()[-400:] or f"کد خطای {rc}")
+        )
+    state = "unknown"
+    for attempt in range(6):
+        await asyncio.sleep(1.0 if attempt else 0.5)
+        out, _, _ = await _rebecca_ssh_run(
+            conn, f"systemctl is-active {service}"
+        )
+        state = out.strip() or "unknown"
+        if state == "active":
+            return
+    logs, _, _ = await _rebecca_ssh_run(
+        conn, f"journalctl -u {service} -n 25 --no-pager"
+    )
+    raise RebeccaError(
+        f"سرویس {target.service_name} پس از جایگزینی گواهی فعال نشد (وضعیت: {state}).",
+        (logs or "").strip()[-1200:],
+    )
+
+
+async def swap_rebecca_certificate(
+    target: RebeccaTarget, cert_pem: str, key_pem: str
+) -> RebeccaCertificateBackup:
+    """Install an existing certificate pair on a freshly installed node.
+
+    The previous pair is kept in memory so the caller can restore it if the
+    panel update fails. Both pairs exist only in the SSH connection and memory.
+    """
+    cert = _normalize_rebecca_pem(cert_pem, "BEGIN CERTIFICATE")
+    key = _normalize_rebecca_pem(key_pem, "PRIVATE KEY")
+    conn = await _open_rebecca_ssh(target)
+    try:
+        old_cert, _, rc = await _rebecca_ssh_run(
+            conn, f"cat {shlex.quote(target.cert_path)}"
+        )
+        if rc != 0 or "BEGIN CERTIFICATE" not in old_cert:
+            raise RebeccaError(
+                "گواهی فعلی نود جدید روی سرور پیدا نشد؛ جایگزینی انجام نشد."
+            )
+        old_key, _, rc = await _rebecca_ssh_run(
+            conn, f"cat {shlex.quote(target.key_path)}"
+        )
+        if rc != 0 or "PRIVATE KEY" not in old_key:
+            raise RebeccaError(
+                "کلید خصوصی فعلی نود جدید روی سرور پیدا نشد؛ جایگزینی انجام نشد."
+            )
+
+        started = False
+        try:
+            started = True
+            await _rebecca_install_cert_pair(conn, target, cert, key)
+            await _rebecca_restart_service(conn, target)
+        except Exception as exc:  # noqa: BLE001 - always try to restore the live node
+            restore_note = ""
+            if started:
+                try:
+                    await _rebecca_install_cert_pair(
+                        conn, target, old_cert, old_key
+                    )
+                    await _rebecca_restart_service(conn, target)
+                except Exception as rollback_exc:  # noqa: BLE001
+                    log_msg = str(rollback_exc)
+                    restore_note = (
+                        "؛ بازگردانی گواهی قبلی سرور جدید هم ناموفق بود: "
+                        + log_msg[-300:]
+                    )
+            if isinstance(exc, RebeccaError):
+                raise RebeccaError(f"{exc}{restore_note}") from exc
+            raise RebeccaError(f"انتقال گواهی ناموفق بود: {exc}{restore_note}") from exc
+
+        return RebeccaCertificateBackup(
+            node_name=target.node_name,
+            host=target.host,
+            ssh_port=target.ssh_port,
+            cert_pem=old_cert if old_cert.endswith("\n") else old_cert + "\n",
+            key_pem=old_key if old_key.endswith("\n") else old_key + "\n",
+        )
+    finally:
+        conn.close()
+        try:
+            await conn.wait_closed()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def restore_rebecca_certificate(
+    target: RebeccaTarget, backup: RebeccaCertificateBackup
+) -> None:
+    """Put the backup certificate pair back on the node and restart it."""
+    cert = backup.cert_pem if backup.cert_pem.endswith("\n") else backup.cert_pem + "\n"
+    key = backup.key_pem if backup.key_pem.endswith("\n") else backup.key_pem + "\n"
+    conn = await _open_rebecca_ssh(target)
+    try:
+        await _rebecca_install_cert_pair(conn, target, cert, key)
+        await _rebecca_restart_service(conn, target)
+    finally:
+        conn.close()
+        try:
+            await conn.wait_closed()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class RebeccaRunner:
     """Install Rebecca Node (binary) on one remote Ubuntu server.
 

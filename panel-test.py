@@ -178,6 +178,9 @@ STATE = {
     "force_401_once": False,
     "cores_denied": False,
     "old_core_endpoint": False,
+    "updates": [],
+    "update_fail": None,
+    "node_meta": {},
 }
 
 
@@ -268,9 +271,87 @@ class Handler(BaseHTTPRequestHandler):
                 "core_config_id": data["core_config_id"],
             }
             STATE["nodes"][node_id] = node
+            STATE["node_meta"][node_id] = {
+                "server_ca": data["server_ca"],
+                "api_key": data["api_key"],
+                "connection_type": data["connection_type"],
+            }
             STATE["polls"][node_id] = 0
             return self._send(201, node)
         return self._send(404, {"detail": "Not Found"})
+
+    def do_PUT(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode()
+        if not (self.path.startswith("/api/node/") and self.path.count("/") == 3):
+            return self._send(404, {"detail": "Not Found"})
+        if not self._authed():
+            return self._send(401, {"detail": "Could not validate credentials"})
+        try:
+            node_id = int(self.path.rsplit("/", 1)[1])
+        except ValueError:
+            return self._send(404, {"detail": "Not Found"})
+        data = json.loads(raw or "{}")
+        STATE["updates"].append({"node_id": node_id, "payload": data})
+        fail = STATE["update_fail"]
+        if fail is not None:
+            status, detail = fail
+            return self._send(status, {"detail": detail})
+        node = STATE["nodes"].get(node_id)
+        if node is None:
+            return self._send(404, {"detail": "Node not found"})
+        errors = []
+        if "name" in data and (not isinstance(data["name"], str) or not data["name"]):
+            errors.append({"loc": ["body", "name"], "msg": "name is required"})
+        if "address" in data:
+            import ipaddress
+
+            try:
+                ipaddress.ip_address(data["address"])
+            except ValueError:
+                errors.append({"loc": ["body", "address"], "msg": "Invalid address format"})
+        for field in ("port", "api_port", "keep_alive", "core_config_id"):
+            if field in data and not (
+                isinstance(data[field], int)
+                and not isinstance(data[field], bool)
+                and 1 <= data[field] <= 65535
+            ):
+                errors.append({"loc": ["body", field], "msg": "Invalid integer value"})
+        if "server_ca" in data:
+            ca = data["server_ca"]
+            if not isinstance(ca, str) or "-----BEGIN CERTIFICATE-----" not in ca or "-----END CERTIFICATE-----" not in ca:
+                errors.append({"loc": ["body", "server_ca"], "msg": "Invalid certificate format"})
+            elif "PRIVATE KEY" in ca:
+                errors.append({"loc": ["body", "server_ca"], "msg": "Certificate contains private key material"})
+        if "api_key" in data:
+            try:
+                uuid.UUID(data["api_key"])
+            except Exception:
+                errors.append({"loc": ["body", "api_key"], "msg": "Invalid UUID format for api_key"})
+        if "connection_type" in data and data["connection_type"] not in ("grpc", "rest"):
+            errors.append({"loc": ["body", "connection_type"], "msg": "bad connection_type"})
+        if "core_config_id" in data and not any(c["id"] == data["core_config_id"] for c in STATE["cores"]):
+            errors.append({"loc": ["body", "core_config_id"], "msg": "core not found"})
+        if errors:
+            return self._send(422, {"detail": errors})
+        new_name = data.get("name", node["name"])
+        if any(
+            n["id"] != node_id and n["name"] == new_name
+            for n in STATE["nodes"].values()
+        ):
+            return self._send(409, {"detail": f'Node "{new_name}" already exists'})
+        for field in ("name", "address", "port", "api_port"):
+            if field in data:
+                node[field] = data[field]
+        meta = STATE["node_meta"].setdefault(node_id, {})
+        for field in ("server_ca", "api_key", "connection_type"):
+            if field in data and data[field] is not None:
+                meta[field] = data[field]
+        if node.get("status") not in ("disabled", "limited"):
+            node["status"] = "connecting"
+            node["message"] = "Connecting..."
+            STATE["polls"][node_id] = 0
+        return self._send(200, node)
 
     def do_GET(self):
         known = (
@@ -303,7 +384,10 @@ class Handler(BaseHTTPRequestHandler):
             if not node:
                 return self._send(404, {"detail": "Node not found"})
             STATE["polls"][node_id] += 1
-            if STATE["polls"][node_id] >= 2:
+            if (
+                STATE["polls"][node_id] >= 2
+                and node.get("status") not in ("disabled", "limited")
+            ):
                 node = dict(node, status="connected", message="")
                 STATE["nodes"][node_id] = node
             return self._send(200, node)
@@ -326,6 +410,10 @@ class PrefixedHandler(Handler):
     def do_GET(self):
         self._strip_prefix()
         return super().do_GET()
+
+    def do_PUT(self):
+        self._strip_prefix()
+        return super().do_PUT()
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -475,6 +563,126 @@ async def run_client_tests():
     inferred_ids = await denied.infer_core_ids()
     assert inferred_ids == [1], inferred_ids
     STATE["cores_denied"] = False
+
+    # --- modify_node: PUT /api/node/{id} updates in place and preserves core ---
+    saved_node1 = dict(STATE["nodes"][1])
+    saved_meta1 = dict(STATE["node_meta"][1])
+    saved_next = STATE["next_id"]
+    created_ids = []
+    try:
+        updates_before = len(STATE["updates"])
+        new_key = str(uuid.uuid4())
+        updated = await client.modify_node(
+            1,
+            name="de1-new",
+            address="5.6.7.8",
+            port=62060,
+            api_port=62061,
+            server_ca=CERT,
+            api_key=new_key,
+            connection_type="grpc",
+        )
+        assert len(STATE["updates"]) == updates_before + 1
+        request = STATE["updates"][-1]
+        assert request["node_id"] == 1, request
+        assert request["payload"] == {
+            "name": "de1-new",
+            "address": "5.6.7.8",
+            "port": 62060,
+            "api_port": 62061,
+            "server_ca": CERT,
+            "api_key": new_key,
+            "connection_type": "grpc",
+        }, request
+        assert "core_config_id" not in request["payload"], request
+        assert "keep_alive" not in request["payload"], request
+        assert STATE["nodes"][1]["core_config_id"] == 1
+        assert STATE["node_meta"][1] == {
+            "server_ca": CERT,
+            "api_key": new_key,
+            "connection_type": "grpc",
+        }, STATE["node_meta"][1]
+        assert updated.id == 1 and updated.name == "de1-new", updated
+        assert updated.address == "5.6.7.8", updated
+        assert updated.port == 62060 and updated.api_port == 62061, updated
+        assert updated.core_config_id == 1 and updated.status == "connecting", updated
+        assert "server_ca" not in updated.raw, updated.raw
+        final_updated = await client.wait_connected(1, timeout=10)
+        assert final_updated is not None and final_updated.status == "connected", final_updated
+
+        # empty update is rejected locally and never reaches the panel
+        updates_before = len(STATE["updates"])
+        try:
+            await client.modify_node(1)
+            raise AssertionError("empty modify_node should fail")
+        except PanelError as exc:
+            assert "تغییری" in str(exc), str(exc)
+        assert len(STATE["updates"]) == updates_before
+
+        # expired token -> re-login and retry PUT transparently
+        STATE["force_401_once"] = True
+        logins_before = STATE["logins"]
+        retried = await client.modify_node(1, name="de1-auth")
+        assert retried.name == "de1-auth", retried
+        assert STATE["logins"] == logins_before + 1
+        assert len(STATE["updates"]) == updates_before + 1
+
+        # 404 for a missing node
+        try:
+            await client.modify_node(999, name="missing")
+            raise AssertionError("missing node update should fail")
+        except PanelError as exc:
+            assert exc.status == 404, (exc.status, str(exc))
+
+        # 409 duplicate name is surfaced with detail
+        dup_node = await client.create_node(
+            name="de2",
+            address="1.2.3.4",
+            port=62050,
+            api_port=62051,
+            server_ca=CERT,
+            api_key=str(uuid.uuid4()),
+        )
+        created_ids.append(dup_node.id)
+        try:
+            await client.modify_node(1, name="de2")
+            raise AssertionError("duplicate update should fail")
+        except PanelError as exc:
+            assert exc.status == 409 and "already exists" in exc.detail, (
+                exc.status,
+                exc.detail,
+                str(exc),
+            )
+
+        # 422 validation errors include the rejected field name
+        for kwargs, field in (
+            ({"port": 0}, "port"),
+            ({"address": "not-an-ip"}, "address"),
+            ({"server_ca": "not a cert"}, "server_ca"),
+            ({"api_key": "not-a-uuid"}, "api_key"),
+        ):
+            try:
+                await client.modify_node(1, **kwargs)
+                raise AssertionError(f"invalid update {kwargs} should fail")
+            except PanelError as exc:
+                assert exc.status == 422 and field in str(exc), (exc.status, str(exc))
+
+        # disabled status is not flipped to connecting by the panel or the client
+        STATE["nodes"][1]["status"] = "disabled"
+        disabled_node = await client.modify_node(1, name="de1-disabled")
+        assert disabled_node.id == 1 and disabled_node.name == "de1-disabled", disabled_node
+        assert disabled_node.status == "disabled", disabled_node
+        assert STATE["nodes"][1]["core_config_id"] == 1
+    finally:
+        for created_id in created_ids:
+            STATE["nodes"].pop(created_id, None)
+            STATE["node_meta"].pop(created_id, None)
+            STATE["polls"].pop(created_id, None)
+        STATE["nodes"][1] = saved_node1
+        STATE["node_meta"][1] = saved_meta1
+        STATE["polls"][1] = 0
+        STATE["next_id"] = saved_next
+        STATE["force_401_once"] = False
     print("CLIENT_OK")
 
 
@@ -500,6 +708,8 @@ RB_STATE = {
     "pending": {},
     "pending_next_id": 1,
     "created_certs": {},
+    "updates": [],
+    "update_fail": None,
 }
 
 
@@ -637,7 +847,15 @@ class RebeccaHandler(BaseHTTPRequestHandler):
         if RB_STATE["denied"]:
             return self._send(403, {"detail": "Permission denied"})
         if self.path == "/api/nodes":
-            return self._send(200, list(RB_STATE["nodes"].values()))
+            items = []
+            for saved in RB_STATE["nodes"].values():
+                item = dict(saved)
+                cert_pair = RB_STATE["created_certs"].get(saved["id"])
+                if cert_pair:
+                    item["node_certificate"] = cert_pair[0]
+                    item["node_certificate_key"] = cert_pair[1]
+                items.append(item)
+            return self._send(200, items)
         node_id = int(self.path.rsplit("/", 1)[1])
         node = RB_STATE["nodes"].get(node_id)
         if not node:
@@ -647,6 +865,87 @@ class RebeccaHandler(BaseHTTPRequestHandler):
             node = dict(node, status="connected", message="")
             RB_STATE["nodes"][node_id] = node
         return self._send(200, node)
+
+    def do_PUT(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode()
+        if not (self.path.startswith("/api/node/") and self.path.count("/") == 3):
+            return self._send(404, {"detail": "not found"})
+        if not self._authed():
+            return self._send(401, {"detail": "Could not validate credentials"})
+        if RB_STATE["denied"]:
+            return self._send(403, {"detail": "Permission denied"})
+        try:
+            node_id = int(self.path.rsplit("/", 1)[1])
+        except ValueError:
+            return self._send(404, {"detail": "not found"})
+        data = json.loads(raw or "{}")
+        RB_STATE["updates"].append({"node_id": node_id, "payload": data})
+        fail = RB_STATE["update_fail"]
+        if fail is not None:
+            status, detail = fail
+            return self._send(status, {"detail": detail})
+        node = RB_STATE["nodes"].get(node_id)
+        if node is None:
+            return self._send(404, {"detail": "not found"})
+        errors = []
+        if "name" in data and (not isinstance(data["name"], str) or not data["name"].strip()):
+            errors.append({"loc": ["body", "name"], "msg": "name is required"})
+        if "address" in data and (
+            not isinstance(data["address"], str) or not data["address"].strip()
+        ):
+            errors.append({"loc": ["body", "address"], "msg": "address is required"})
+        for field in ("port", "control_port", "api_port"):
+            if field in data and not (
+                isinstance(data[field], int)
+                and not isinstance(data[field], bool)
+                and 1 <= data[field] <= 65535
+            ):
+                errors.append(
+                    {"loc": ["body", field], "msg": "Port must be between 1 and 65535"}
+                )
+        if errors:
+            return self._send(422, {"detail": errors})
+        new_name = data.get("name", node["name"])
+        if any(
+            n["id"] != node_id and n["name"] == new_name
+            for n in RB_STATE["nodes"].values()
+        ):
+            return self._send(409, {"detail": f'Node "{new_name}" already exists'})
+        connection_changed = False
+        if "address" in data:
+            if data["address"] != node["address"]:
+                connection_changed = True
+            node["address"] = data["address"]
+        if "port" in data:
+            if data["port"] != node["port"]:
+                connection_changed = True
+            node["port"] = data["port"]
+        if "control_port" in data:
+            if data["control_port"] != node["port"]:
+                connection_changed = True
+            node["port"] = data["control_port"]
+            node["control_port"] = data["control_port"]
+        if "api_port" in data:
+            if data["api_port"] != node["api_port"]:
+                connection_changed = True
+            node["api_port"] = data["api_port"]
+        if "name" in data:
+            node["name"] = data["name"]
+        if (
+            connection_changed
+            and node.get("status") not in ("disabled", "limited")
+        ):
+            node["status"] = "connecting"
+            node["message"] = "Connecting..."
+            RB_STATE["polls"][node_id] = 0
+        response = dict(node)
+        cert_pair = RB_STATE["created_certs"].get(node_id)
+        if cert_pair:
+            # The live PUT response includes the stored public certificate but
+            # omits node_certificate_key (omitempty on NodeResponse).
+            response["node_certificate"] = cert_pair[0]
+        return self._send(200, response)
 
 
 class PrefixedRebeccaHandler(RebeccaHandler):
@@ -663,6 +962,10 @@ class PrefixedRebeccaHandler(RebeccaHandler):
     def do_GET(self):
         self._strip_prefix()
         return super().do_GET()
+
+    def do_PUT(self):
+        self._strip_prefix()
+        return super().do_PUT()
 
 
 rb_server = ThreadingHTTPServer(("127.0.0.1", 0), RebeccaHandler)
@@ -862,6 +1165,122 @@ async def run_rebecca_client_tests():
             assert "گواهی موقت" in str(exc), str(exc)
     finally:
         RB_STATE["cert_new_malformed"] = False
+
+    # --- update_node: PUT /api/node/{id}, no cert/key fields, cert pair untouched ---
+    import copy as _copy
+
+    saved_rb_nodes = _copy.deepcopy(RB_STATE["nodes"])
+    saved_rb_polls = _copy.deepcopy(RB_STATE["polls"])
+    saved_rb_certs = _copy.deepcopy(RB_STATE["created_certs"])
+    saved_rb_next = RB_STATE["next_id"]
+    created_rb_ids = []
+    try:
+        # list_nodes exposes the node certificate pair returned by the live API
+        listed = await client.list_nodes()
+        listed_1 = next(n for n in listed if n.id == 1)
+        assert listed_1.certificate == CERT, listed_1.certificate[:80]
+        assert listed_1.certificate_key == rb_key.strip(), listed_1.certificate_key[:80]
+        assert listed_1.service_port == 62050 and listed_1.api_port == 62051, listed_1
+
+        updates_before = len(RB_STATE["updates"])
+        updated = await client.update_node(
+            1, name="rb1-new", address="5.6.7.8", port=62060, api_port=62061
+        )
+        assert len(RB_STATE["updates"]) == updates_before + 1
+        request = RB_STATE["updates"][-1]
+        assert request["node_id"] == 1, request
+        assert request["payload"] == {
+            "name": "rb1-new",
+            "address": "5.6.7.8",
+            "port": 62060,
+            "control_port": 62060,
+            "api_port": 62061,
+        }, request
+        for forbidden in ("certificate", "certificate_key", "node_certificate", "node_certificate_key"):
+            assert forbidden not in request["payload"], request
+        assert RB_STATE["created_certs"][1] == (CERT, rb_key.strip())
+        assert updated.id == 1 and updated.name == "rb1-new", updated
+        assert updated.address == "5.6.7.8", updated
+        assert updated.service_port == 62060 and updated.api_port == 62061, updated
+        assert updated.status == "connecting", updated
+        assert updated.certificate == CERT, updated.certificate[:80]
+        assert updated.certificate_key == "", updated.certificate_key
+        final_updated = await client.wait_connected(1, timeout=10)
+        assert final_updated is not None and final_updated.status == "connected", final_updated
+
+        # empty update rejected locally without PUT
+        updates_before = len(RB_STATE["updates"])
+        try:
+            await client.update_node(1)
+            raise AssertionError("empty update_node should fail")
+        except PanelError as exc:
+            assert "تغییری" in str(exc), str(exc)
+        assert len(RB_STATE["updates"]) == updates_before
+
+        # 401 -> transparent re-login and retry
+        RB_STATE["force_401_once"] = True
+        logins_before = RB_STATE["logins"]
+        retried = await client.update_node(1, name="rb1-auth")
+        assert retried.name == "rb1-auth", retried
+        assert RB_STATE["logins"] == logins_before + 1
+        assert len(RB_STATE["updates"]) == updates_before + 1
+
+        # 404 missing node
+        try:
+            await client.update_node(999, name="missing")
+            raise AssertionError("missing Rebecca node update should fail")
+        except PanelError as exc:
+            assert exc.status == 404, (exc.status, str(exc))
+
+        # 409 duplicate name
+        dup = await client.create_node(
+            name="rb2",
+            address="1.2.3.4",
+            port=62050,
+            api_port=62051,
+            certificate=CERT,
+            certificate_key=rb_key,
+        )
+        created_rb_ids.append(dup.id)
+        try:
+            await client.update_node(1, name="rb2")
+            raise AssertionError("duplicate Rebecca update should fail")
+        except PanelError as exc:
+            assert exc.status == 409 and "already exists" in exc.detail, (
+                exc.status,
+                exc.detail,
+                str(exc),
+            )
+
+        # 422 validation errors
+        for kwargs, field in (
+            ({"port": 0}, "port"),
+            ({"port": 70000}, "port"),
+            ({"name": "   "}, "name"),
+            ({"address": ""}, "address"),
+        ):
+            try:
+                await client.update_node(1, **kwargs)
+                raise AssertionError(f"invalid Rebecca update {kwargs} should fail")
+            except PanelError as exc:
+                assert exc.status == 422 and field in str(exc), (exc.status, str(exc))
+
+        # disabled status is preserved and the cert pair stays unchanged
+        RB_STATE["nodes"][1]["status"] = "disabled"
+        disabled_node = await client.update_node(1, name="rb1-disabled", port=62070)
+        assert disabled_node.id == 1 and disabled_node.name == "rb1-disabled", disabled_node
+        assert disabled_node.status == "disabled", disabled_node
+        assert disabled_node.service_port == 62070, disabled_node
+        assert RB_STATE["created_certs"][1] == (CERT, rb_key.strip())
+    finally:
+        for created_id in created_rb_ids:
+            RB_STATE["created_certs"].pop(created_id, None)
+        RB_STATE["nodes"] = saved_rb_nodes
+        RB_STATE["polls"] = saved_rb_polls
+        RB_STATE["created_certs"] = saved_rb_certs
+        RB_STATE["next_id"] = saved_rb_next
+        RB_STATE["force_401_once"] = False
+        RB_STATE["denied"] = False
 
     print("REBECCA_CLIENT_OK")
 
@@ -2767,6 +3186,1248 @@ def _make_project(version=1, include_env=True, include_history=False, data_overr
     return root, data
 
 
+async def test_rebecca_cert_swap_helpers():
+    import base64 as _base64
+    import re as _re
+
+    import ssh_runner as sshmod
+
+    target = RebeccaTarget(
+        node_name="rbmock",
+        host="198.51.100.77",
+        ssh_port=2222,
+        password="pw",
+        channel="latest",
+        service_port=62050,
+        api_port=62051,
+    )
+    OLD_CERT = "-----BEGIN CERTIFICATE-----\nOLDCERT\n-----END CERTIFICATE-----\n"
+    OLD_KEY = "-----BEGIN PRIVATE KEY-----\nOLDKEY\n-----END PRIVATE KEY-----\n"
+    NEW_CERT = "-----BEGIN CERTIFICATE-----\nNEWCERT\n-----END CERTIFICATE-----\n"
+    NEW_KEY = "-----BEGIN PRIVATE KEY-----\nNEWKEY\n-----END PRIVATE KEY-----\n"
+
+    class FakeConn:
+        def __init__(self, number):
+            self.number = number
+            self.closed = False
+            self.waited = False
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            self.waited = True
+
+    opened = []
+    files = {}
+    state = {}
+
+    async def fake_open(t):
+        assert t is target
+        conn = FakeConn(len(opened) + 1)
+        opened.append(conn)
+        return conn
+
+    async def fake_run(conn, command, timeout=30.0):
+        if command.startswith("cat "):
+            path = command[4:].strip()
+            if files.get(path):
+                return files[path], "", 0
+            return "", f"cat: {path}: No such file or directory", 1
+        if command.startswith("mkdir -p "):
+            state["install_calls"] += 1
+            call_no = state["install_calls"]
+            if call_no in state["fail_install_calls"]:
+                return "", "disk full (simulated)", 1
+            values = _re.findall(r"echo ([A-Za-z0-9+/=]+) \| base64 -d", command)
+            assert len(values) == 2, command
+            files[target.cert_path] = _base64.b64decode(values[0]).decode()
+            files[target.key_path] = _base64.b64decode(values[1]).decode()
+            return "", "", 0
+        if command.startswith("systemctl restart "):
+            if state["fail_restart_once"]:
+                state["fail_restart_once"] = False
+                state["restart_fail"] += 1
+                return "", "restart failed (simulated)", 1
+            state["restart_ok"] += 1
+            return "", "", 0
+        if command.startswith("systemctl is-active "):
+            return "active\n", "", 0
+        if command.startswith("journalctl "):
+            return "log line\n", "", 0
+        raise AssertionError(f"unexpected ssh command: {command}")
+
+    def reset():
+        opened.clear()
+        files.clear()
+        state.clear()
+        state.update(
+            {
+                "install_calls": 0,
+                "fail_install_calls": set(),
+                "fail_restart_once": False,
+                "restart_ok": 0,
+                "restart_fail": 0,
+            }
+        )
+
+    def assert_closed():
+        assert opened and all(c.closed and c.waited for c in opened), [
+            (c.closed, c.waited) for c in opened
+        ]
+
+    orig_open = sshmod._open_rebecca_ssh
+    orig_run = sshmod._rebecca_ssh_run
+    sshmod._open_rebecca_ssh = fake_open
+    sshmod._rebecca_ssh_run = fake_run
+    try:
+        # invalid new PEM is rejected before opening SSH
+        reset()
+        try:
+            await sshmod.swap_rebecca_certificate(target, "not a cert", NEW_KEY)
+            raise AssertionError("invalid new certificate should fail")
+        except RebeccaError as exc:
+            assert "معتبر نیست" in str(exc), str(exc)
+        assert not opened
+
+        # missing current certificate / key on the new server
+        reset()
+        files[target.cert_path] = ""
+        files[target.key_path] = OLD_KEY
+        try:
+            await sshmod.swap_rebecca_certificate(target, NEW_CERT, NEW_KEY)
+            raise AssertionError("missing current cert should fail")
+        except RebeccaError as exc:
+            assert "گواهی فعلی نود جدید روی سرور پیدا نشد" in str(exc), str(exc)
+        assert state["install_calls"] == 0 and len(opened) == 1
+        assert_closed()
+
+        reset()
+        files[target.cert_path] = OLD_CERT
+        files[target.key_path] = ""
+        try:
+            await sshmod.swap_rebecca_certificate(target, NEW_CERT, NEW_KEY)
+            raise AssertionError("missing current key should fail")
+        except RebeccaError as exc:
+            assert "کلید خصوصی فعلی نود جدید روی سرور پیدا نشد" in str(exc), str(exc)
+        assert state["install_calls"] == 0 and len(opened) == 1
+        assert_closed()
+
+        # successful swap keeps old pair in the backup and replaces files
+        reset()
+        files[target.cert_path] = OLD_CERT
+        files[target.key_path] = OLD_KEY
+        backup = await sshmod.swap_rebecca_certificate(target, NEW_CERT, NEW_KEY)
+        assert files[target.cert_path] == NEW_CERT, files
+        assert files[target.key_path] == NEW_KEY, files
+        assert state["install_calls"] == 1 and state["restart_ok"] == 1, state
+        assert backup.node_name == target.node_name and backup.host == target.host
+        assert backup.ssh_port == target.ssh_port
+        assert backup.cert_pem == OLD_CERT and backup.key_pem == OLD_KEY
+        assert len(opened) == 1
+        assert_closed()
+
+        # restore puts the original pair back and restarts the service
+        await sshmod.restore_rebecca_certificate(target, backup)
+        assert files[target.cert_path] == OLD_CERT, files
+        assert files[target.key_path] == OLD_KEY, files
+        assert state["install_calls"] == 2 and state["restart_ok"] == 2, state
+        assert len(opened) == 2
+        assert_closed()
+
+        # failure installing the new pair rolls the original pair back
+        reset()
+        files[target.cert_path] = OLD_CERT
+        files[target.key_path] = OLD_KEY
+        state["fail_install_calls"] = {1}
+        try:
+            await sshmod.swap_rebecca_certificate(target, NEW_CERT, NEW_KEY)
+            raise AssertionError("install failure should fail")
+        except RebeccaError as exc:
+            assert "نوشتن گواهی و کلید خصوصی روی سرور نود جدید ناموفق بود" in str(exc), str(exc)
+            assert "disk full (simulated)" in str(exc), str(exc)
+        assert files[target.cert_path] == OLD_CERT and files[target.key_path] == OLD_KEY
+        assert state["install_calls"] == 2 and state["restart_ok"] == 1, state
+        assert len(opened) == 1
+        assert_closed()
+
+        # failure restarting after the swap rolls the original pair back
+        reset()
+        files[target.cert_path] = OLD_CERT
+        files[target.key_path] = OLD_KEY
+        state["fail_restart_once"] = True
+        try:
+            await sshmod.swap_rebecca_certificate(target, NEW_CERT, NEW_KEY)
+            raise AssertionError("restart failure should fail")
+        except RebeccaError as exc:
+            assert "ری‌استارت سرویس rbmock.service ناموفق بود" in str(exc), str(exc)
+            assert "restart failed (simulated)" in str(exc), str(exc)
+        assert files[target.cert_path] == OLD_CERT and files[target.key_path] == OLD_KEY
+        assert state["install_calls"] == 2, state
+        assert state["restart_fail"] == 1 and state["restart_ok"] == 1, state
+        assert len(opened) == 1
+        assert_closed()
+
+        # rollback failure is reported and leaves the new pair in place
+        reset()
+        files[target.cert_path] = OLD_CERT
+        files[target.key_path] = OLD_KEY
+        state["fail_install_calls"] = {2}
+        state["fail_restart_once"] = True
+        try:
+            await sshmod.swap_rebecca_certificate(target, NEW_CERT, NEW_KEY)
+            raise AssertionError("restart + rollback failure should fail")
+        except RebeccaError as exc:
+            assert "ری‌استارت سرویس rbmock.service ناموفق بود" in str(exc), str(exc)
+            assert "بازگردانی گواهی قبلی سرور جدید هم ناموفق بود" in str(exc), str(exc)
+            assert "disk full (simulated)" in str(exc), str(exc)
+        assert files[target.cert_path] == NEW_CERT and files[target.key_path] == NEW_KEY
+        assert state["install_calls"] == 2, state
+        assert state["restart_fail"] == 1 and state["restart_ok"] == 0, state
+        assert len(opened) == 1
+        assert_closed()
+
+        # restore failure raises and closes the connection
+        reset()
+        files[target.cert_path] = OLD_CERT
+        files[target.key_path] = OLD_KEY
+        state["fail_install_calls"] = {1}
+        direct_backup = sshmod.RebeccaCertificateBackup(
+            node_name=target.node_name,
+            host=target.host,
+            ssh_port=target.ssh_port,
+            cert_pem=OLD_CERT,
+            key_pem=OLD_KEY,
+        )
+        try:
+            await sshmod.restore_rebecca_certificate(target, direct_backup)
+            raise AssertionError("restore install failure should fail")
+        except RebeccaError as exc:
+            assert "نوشتن گواهی و کلید خصوصی روی سرور نود جدید ناموفق بود" in str(exc), str(exc)
+        assert files[target.cert_path] == OLD_CERT and files[target.key_path] == OLD_KEY
+        assert state["install_calls"] == 1 and state["restart_ok"] == 0, state
+        assert len(opened) == 1
+        assert_closed()
+    finally:
+        sshmod._open_rebecca_ssh = orig_open
+        sshmod._rebecca_ssh_run = orig_run
+    print("REBECCA_CERT_SWAP_OK")
+
+
+async def test_panel_replace():
+    import copy as _copy
+
+    saved_pg_state = _copy.deepcopy(STATE)
+    saved_rb_state = _copy.deepcopy(RB_STATE)
+    saved_store = botmod.store
+    saved_last_install = dict(botmod.LAST_INSTALL)
+    saved_last_rebecca = dict(botmod.LAST_REBECCA)
+    saved_fetching = set(botmod._RB_CERT_FETCHING)
+    saved_sessions = dict(botmod.SESSIONS)
+
+    saved_pg_wait = PasarGuardPanel.wait_connected
+    saved_rb_wait = RebeccaPanel.wait_connected
+    orig_swap = botmod.swap_rebecca_certificate
+    orig_restore = botmod.restore_rebecca_certificate
+    orig_rb_client_for = botmod._rebecca_panel_client_for
+
+    async def fast_pg_wait(self, node_id, timeout=15.0):
+        await self.get_node(node_id)
+        return await self.get_node(node_id)
+
+    async def fast_rb_wait(self, node_id, timeout=15.0):
+        await self.get_node(node_id)
+        return await self.get_node(node_id)
+
+    swap_calls = []
+    restore_calls = []
+    swap_mode = {"error": None}
+    restore_mode = {"error": None}
+
+    async def fake_swap(target, cert_pem, key_pem):
+        swap_calls.append((target, cert_pem, key_pem))
+        if swap_mode["error"] is not None:
+            raise swap_mode["error"]
+        return SimpleNamespace(
+            node_name=target.node_name,
+            host=target.host,
+            ssh_port=target.ssh_port,
+            cert_pem="-----BEGIN CERTIFICATE-----\nOLDNEWSERVER\n-----END CERTIFICATE-----\n",
+            key_pem="-----BEGIN PRIVATE KEY-----\nOLDNEWSERVERKEY\n-----END PRIVATE KEY-----\n",
+        )
+
+    async def fake_restore(target, backup):
+        restore_calls.append((target, backup))
+        if restore_mode["error"] is not None:
+            raise restore_mode["error"]
+
+    mdir = tempfile.mkdtemp(prefix="pg-replace-")
+    mstore = Store(mdir, OWNER)
+    pg_panel = mstore.add_panel(
+        "pasarguard",
+        name="PG-Replace",
+        url=BASE,
+        username="admin",
+        password="s3cret",
+        core_id=0,
+    )
+    rb_panel = mstore.add_panel(
+        "rebecca",
+        name="RB-Replace",
+        url=BASE_RB,
+        username="admin",
+        password="rb-secret",
+    )
+    pid = pg_panel["id"]
+    rpid = rb_panel["id"]
+
+    def pg_pending(res):
+        botmod.LAST_INSTALL.clear()
+        mstore.pop_last_install(OWNER)
+        botmod._remember_install(OWNER, res)
+
+    def rb_pending(res):
+        botmod.LAST_REBECCA.clear()
+        mstore.pop_last_install(OWNER, kind="rebecca")
+        botmod._remember_rebecca_install(OWNER, res)
+
+    def last_hist(action, status=None):
+        items = [
+            h
+            for h in mstore.history(200)
+            if h.get("action") == action
+            and (status is None or h.get("status") == status)
+        ]
+        return items[0] if items else None
+
+    def pg_result(
+        name="newpg",
+        host="9.9.9.9",
+        service_port=62060,
+        api_port=62061,
+        key=None,
+        cert=CERT,
+    ):
+        return InstallResult(
+            node_name=name,
+            host=host,
+            ssh_port=22,
+            service_port=service_port,
+            api_port=api_port,
+            api_key=(str(uuid.uuid4()) if key is None else key),
+            cert_pem=cert,
+            cert_path=f"/var/lib/{name}/cert.pem",
+            service_name=f"{name}.service",
+            service_state="active",
+            container=f"pg-{name}",
+        )
+
+    def rb_result(
+        name="newrb",
+        host="10.0.0.50",
+        service_port=62050,
+        api_port=62051,
+        key=RB_PENDING_KEY,
+        cert=CERT,
+        source="manual",
+    ):
+        return RebeccaResult(
+            node_name=name,
+            host=host,
+            ssh_port=22,
+            service_port=service_port,
+            api_port=api_port,
+            channel="latest",
+            version="v1.0.0",
+            xray_version="25.1.1",
+            cert_pem=cert,
+            cert_path=f"/var/lib/{name}/cert.pem",
+            service_name=f"{name}.service",
+            service_state="active",
+            reinstalled=False,
+            cert_key_pem=key,
+            cert_token="",
+            cert_source=source,
+            cert_panel_id=0,
+        )
+
+    PasarGuardPanel.wait_connected = fast_pg_wait
+    RebeccaPanel.wait_connected = fast_rb_wait
+    botmod.swap_rebecca_certificate = fake_swap
+    botmod.restore_rebecca_certificate = fake_restore
+    botmod.store = mstore
+    botmod.LAST_INSTALL.clear()
+    botmod.LAST_REBECCA.clear()
+    botmod._RB_CERT_FETCHING.clear()
+    botmod.SESSIONS.clear()
+
+    try:
+        # controlled mock-panel state
+        STATE["nodes"].clear()
+        STATE["node_meta"].clear()
+        STATE["polls"].clear()
+        STATE["updates"].clear()
+        STATE["update_fail"] = None
+        STATE["next_id"] = 1
+        STATE["force_401_once"] = False
+        STATE["cores_denied"] = False
+        STATE["old_core_endpoint"] = False
+        RB_STATE["nodes"].clear()
+        RB_STATE["polls"].clear()
+        RB_STATE["created_certs"].clear()
+        RB_STATE["updates"].clear()
+        RB_STATE["update_fail"] = None
+        RB_STATE["pending"].clear()
+        RB_STATE["pending_next_id"] = 1
+        RB_STATE["next_id"] = 1
+        RB_STATE["force_401_once"] = False
+        RB_STATE["denied"] = False
+        RB_STATE["cert_new_fail"] = False
+        RB_STATE["cert_new_malformed"] = False
+
+        pg_client = PasarGuardPanel(BASE, "admin", "s3cret", timeout=5)
+        old_pg = await pg_client.create_node(
+            name="oldpg",
+            address="1.1.1.1",
+            port=10001,
+            api_port=10002,
+            server_ca=CERT,
+            api_key=str(uuid.uuid4()),
+            core_config_id=2,
+        )
+        other_pg = await pg_client.create_node(
+            name="otherpg",
+            address="1.1.1.2",
+            port=10101,
+            api_port=10102,
+            server_ca=CERT,
+            api_key=str(uuid.uuid4()),
+            core_config_id=1,
+        )
+        deleted_pg = await pg_client.create_node(
+            name="deletedpg",
+            address="1.1.1.3",
+            port=10201,
+            api_port=10202,
+            server_ca=CERT,
+            api_key=str(uuid.uuid4()),
+            core_config_id=1,
+        )
+        STATE["nodes"][old_pg.id]["status"] = "connected"
+        STATE["nodes"][other_pg.id]["status"] = "connected"
+        STATE["nodes"][deleted_pg.id]["status"] = "deleted"
+
+        rb_client = RebeccaPanel(BASE_RB, "admin", "rb-secret", timeout=5)
+        old_rb = await rb_client.create_node(
+            name="oldrb",
+            address="2.2.2.2",
+            port=20001,
+            api_port=20002,
+            certificate=CERT,
+            certificate_key=RB_PENDING_KEY,
+        )
+        dup_rb = await rb_client.create_node(
+            name="duprb",
+            address="2.2.2.3",
+            port=20003,
+            api_port=20004,
+            certificate=CERT,
+            certificate_key=RB_PENDING_KEY,
+        )
+        nocert_rb = await rb_client.create_node(
+            name="nocert",
+            address="2.2.2.4",
+            port=20005,
+            api_port=20006,
+            certificate=CERT,
+            certificate_key=RB_PENDING_KEY,
+        )
+        RB_STATE["created_certs"].pop(nocert_rb.id, None)
+        badcert_rb = await rb_client.create_node(
+            name="badcert",
+            address="2.2.2.6",
+            port=20009,
+            api_port=20010,
+            certificate=CERT,
+            certificate_key=RB_PENDING_KEY,
+        )
+        RB_STATE["created_certs"][badcert_rb.id] = (
+            CERT,
+            "-----BEGIN PRIVATE KEY-----\nRBTESTKEY\n-----END PRIVATE KEY-----\n",
+        )
+        deleted_rb = await rb_client.create_node(
+            name="deletedrb",
+            address="2.2.2.5",
+            port=20007,
+            api_port=20008,
+            certificate=CERT,
+            certificate_key=RB_PENDING_KEY,
+        )
+        RB_STATE["nodes"][old_rb.id]["status"] = "connected"
+        RB_STATE["nodes"][dup_rb.id]["status"] = "connected"
+        RB_STATE["nodes"][nocert_rb.id]["status"] = "connected"
+        RB_STATE["nodes"][badcert_rb.id]["status"] = "connected"
+        RB_STATE["nodes"][deleted_rb.id]["status"] = "deleted"
+        old_rb_node_snapshot = dict(RB_STATE["nodes"][old_rb.id])
+        old_rb_cert_snapshot = RB_STATE["created_certs"][old_rb.id]
+
+        def reset_old_rb():
+            RB_STATE["nodes"][old_rb.id] = dict(old_rb_node_snapshot)
+            RB_STATE["polls"][old_rb.id] = 0
+            RB_STATE["created_certs"][old_rb.id] = old_rb_cert_snapshot
+            RB_STATE["update_fail"] = None
+
+        mstore.add_server("10.0.0.50", 22, "ssh-password")
+
+        # ---------------- previews expose the replace entry ----------------
+        pg_pending(pg_result(name="previewpg"))
+        call = FakeCall("pg:panel", OWNER)
+        await botmod.cb_pg_panel(call, FakeState())
+        msg = call.message.sent[-1]
+        assert f"pg:replace:panel:{pid}" in kb_callbacks(msg.reply_markup)
+        call = FakeCall(f"pg:panel:pick:{pid}", OWNER)
+        await botmod.cb_pg_panel_pick(call, FakeState())
+        msg = call.message.sent[-1]
+        assert f"pg:replace:panel:{pid}" in kb_callbacks(msg.reply_markup)
+        assert f"pg:panel:go:{pid}" in kb_callbacks(msg.reply_markup)
+
+        rb_pending(rb_result(name="previewrb"))
+        call = FakeCall("rb:panel", OWNER)
+        await botmod.cb_rb_panel(call, FakeState())
+        msg = call.message.sent[-1]
+        assert f"rb:replace:panel:{rpid}" in kb_callbacks(msg.reply_markup)
+        call = FakeCall(f"rb:panel:pick:{rpid}", OWNER)
+        await botmod.cb_rb_panel_pick(call, FakeState())
+        msg = call.message.sent[-1]
+        assert f"rb:replace:panel:{rpid}" in kb_callbacks(msg.reply_markup)
+        assert f"rb:panel:go:{rpid}" in kb_callbacks(msg.reply_markup)
+
+        # ---------------- missing pending guards ----------------
+        botmod.LAST_INSTALL.clear()
+        mstore.pop_last_install(OWNER)
+        for cb_data, handler in (
+            (f"pg:replace:panel:{pid}", botmod.cb_pg_replace),
+            (f"pg:replace:pick:{pid}:{old_pg.id}", botmod.cb_pg_replace_pick),
+            (f"pg:replace:do:{pid}:{old_pg.id}", botmod.cb_pg_replace_do),
+        ):
+            call = FakeCall(cb_data, OWNER)
+            await handler(call, FakeState())
+            assert "نودی برای جایگزینی در پنل در حافظه نیست" in call.message.sent[-1].initial
+        botmod.LAST_REBECCA.clear()
+        mstore.pop_last_install(OWNER, kind="rebecca")
+        for cb_data, handler in (
+            (f"rb:replace:panel:{rpid}", botmod.cb_rb_replace),
+            (f"rb:replace:pick:{rpid}:{old_rb.id}", botmod.cb_rb_replace_pick),
+            (f"rb:replace:do:{rpid}:{old_rb.id}", botmod.cb_rb_replace_do),
+        ):
+            call = FakeCall(cb_data, OWNER)
+            await handler(call, FakeState())
+            assert "نودی برای جایگزینی در پنل Rebecca در حافظه نیست" in call.message.sent[-1].initial
+
+        # ---------------- no configured panel guards ----------------
+        empty_store = Store(tempfile.mkdtemp(prefix="pg-replace-empty-"), OWNER)
+        botmod.store = empty_store
+        try:
+            pg_pending(pg_result(name="nopanel"))
+            call = FakeCall("pg:replace", OWNER)
+            await botmod.cb_pg_replace(call, FakeState())
+            msg = call.message.sent[-1]
+            assert "پنل PasarGuard تنظیم نشده است" in msg.initial
+            cbs = kb_callbacks(msg.reply_markup)
+            assert "panel:menu" in cbs and "panel:cancel" in cbs, cbs
+            call = FakeCall("pg:replace", ADMIN, chat_id=OWNER)
+            await botmod.cb_pg_replace(call, FakeState())
+            msg = call.message.sent[-1]
+            assert "روی ربات تنظیم نشده است" in msg.initial
+            assert "مالک ربات" in msg.initial and msg.reply_markup is None
+
+            rb_pending(rb_result(name="nopanelrb"))
+            call = FakeCall("rb:replace", OWNER)
+            await botmod.cb_rb_replace(call, FakeState())
+            msg = call.message.sent[-1]
+            assert "پنل Rebecca تنظیم نشده است" in msg.initial
+            cbs = kb_callbacks(msg.reply_markup)
+            assert "rbpanel:menu" in cbs and "rbpanel:cancel" in cbs, cbs
+            call = FakeCall("rb:replace", ADMIN, chat_id=OWNER)
+            await botmod.cb_rb_replace(call, FakeState())
+            msg = call.message.sent[-1]
+            assert "روی ربات تنظیم نشده است" in msg.initial
+            assert "مالک ربات" in msg.initial and msg.reply_markup is None
+        finally:
+            botmod.store = mstore
+
+        # ---------------- PasarGuard picker / list / refresh / filters ----------------
+        pg_pending(pg_result(name="newpg"))
+        call = FakeCall("pg:replace:panel:999", OWNER)
+        await botmod.cb_pg_replace(call, FakeState())
+        msg = call.message.sent[-1]
+        assert "پنل انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست" in msg.initial
+        cbs = kb_callbacks(msg.reply_markup)
+        assert f"pg:replace:panel:{pid}" in cbs and "panel:menu" in cbs, cbs
+
+        state = FakeState()
+        state.state = "leftover"
+        call = FakeCall(f"pg:replace:panel:{pid}", OWNER)
+        await botmod.cb_pg_replace(call, state)
+        assert state.state is None
+        status = call.message.sent[-1]
+        text, kb = status.edits[-1]
+        assert "جایگزینی نود در پنل PasarGuard" in text and "newpg" in text, text
+        for needle in (pg_panel["name"], pg_panel["url"]):
+            assert needle in text, (needle, text)
+        cbs = kb_callbacks(kb)
+        assert f"pg:replace:pick:{pid}:{old_pg.id}" in cbs, cbs
+        assert f"pg:replace:pick:{pid}:{other_pg.id}" in cbs, cbs
+        assert f"pg:replace:pick:{pid}:{deleted_pg.id}" not in cbs, cbs
+        assert f"pg:replace:panel:{pid}" in cbs and "pg:panel" in cbs and "panel:cancel" in cbs
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        assert any("oldpg" in label and f"#{old_pg.id}" in label for label in labels), labels
+
+        # list error with wrong credentials
+        mstore.update_panel("pasarguard", pid, password="wrong")
+        try:
+            call = FakeCall(f"pg:replace:panel:{pid}", OWNER)
+            await botmod.cb_pg_replace(call, FakeState())
+            text, kb = call.message.sent[-1].edits[-1]
+            assert "دریافت لیست نودها ناموفق بود" in text, text
+            assert "Incorrect username or password" in text, text
+            cbs = kb_callbacks(kb)
+            assert f"pg:replace:panel:{pid}" in cbs and "panel:menu" in cbs and "panel:cancel" in cbs
+        finally:
+            mstore.update_panel("pasarguard", pid, password="s3cret")
+
+        # all nodes deleted -> empty list guidance
+        pg_statuses = {nid: node["status"] for nid, node in STATE["nodes"].items()}
+        for node in STATE["nodes"].values():
+            node["status"] = "deleted"
+        try:
+            call = FakeCall(f"pg:replace:panel:{pid}", OWNER)
+            await botmod.cb_pg_replace(call, FakeState())
+            text, kb = call.message.sent[-1].edits[-1]
+            assert "هیچ نودی برای جایگزینی وجود ندارد" in text, text
+            cbs = kb_callbacks(kb)
+            assert f"pg:replace:panel:{pid}" in cbs and "pg:panel" in cbs and "panel:cancel" in cbs
+        finally:
+            for nid, status_value in pg_statuses.items():
+                STATE["nodes"][nid]["status"] = status_value
+
+        # ---------------- PasarGuard pick / confirm / guards ----------------
+        pg_res = pg_result(name="newpg")
+        pg_pending(pg_res)
+        call = FakeCall(f"pg:replace:pick:999:{old_pg.id}", OWNER)
+        await botmod.cb_pg_replace_pick(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "پنل انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست" in text
+        assert f"pg:replace:panel:{pid}" in kb_callbacks(kb)
+
+        call = FakeCall(f"pg:replace:pick:{pid}:9999", OWNER)
+        await botmod.cb_pg_replace_pick(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "نود انتخاب‌شده در پنل PasarGuard پیدا نشد" in text, text
+        cbs = kb_callbacks(kb)
+        assert f"pg:replace:panel:{pid}" in cbs and "panel:cancel" in cbs
+
+        call = FakeCall(f"pg:replace:pick:{pid}:{old_pg.id}", OWNER)
+        state = FakeState()
+        state.state = "leftover"
+        await botmod.cb_pg_replace_pick(call, state)
+        assert state.state is None
+        text, kb = call.message.edits[-1]
+        assert "تأیید جایگزینی نود در پنل PasarGuard" in text, text
+        for needle in (
+            "oldpg",
+            "1.1.1.1",
+            "10001",
+            "10002",
+            "newpg",
+            "9.9.9.9",
+            "62060",
+            "62061",
+            "connected",
+            pg_panel["name"],
+            pg_panel["url"],
+        ):
+            assert needle in text, (needle, text)
+        cbs = kb_callbacks(kb)
+        assert f"pg:replace:do:{pid}:{old_pg.id}" in cbs, cbs
+        assert f"pg:replace:panel:{pid}" in cbs and "panel:cancel" in cbs
+        assert pg_res.api_key not in text and CERT not in text and "PRIVATE KEY" not in text
+
+        # do guards: invalid panel, busy lock
+        updates_before = len(STATE["updates"])
+        call = FakeCall(f"pg:replace:do:999:{old_pg.id}", OWNER)
+        await botmod.cb_pg_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "پنل انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست" in text
+        assert f"pg:replace:panel:{pid}" in kb_callbacks(kb)
+        assert len(STATE["updates"]) == updates_before
+
+        async with botmod.install_lock:
+            call = FakeCall(f"pg:replace:do:{pid}:{old_pg.id}", OWNER)
+            await botmod.cb_pg_replace_do(call, FakeState())
+        assert "یک عملیات دیگر در حال اجراست" in call.message.sent[-1].initial
+        assert len(STATE["updates"]) == updates_before and OWNER in botmod.LAST_INSTALL
+
+        # missing target node at confirm time
+        call = FakeCall(f"pg:replace:do:{pid}:9999", OWNER)
+        await botmod.cb_pg_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "جایگزینی نود در پنل ناموفق بود" in text and "پیدا نشد" in text, text
+        assert len(STATE["updates"]) == updates_before
+        assert OWNER in botmod.LAST_INSTALL
+
+        # success: in-place update, core preserved, pending cleared, history safe
+        pg_pending(pg_res)
+        botmod.LAST_REBECCA.clear()
+        mstore.pop_last_install(OWNER, kind="rebecca")
+        updates_before = len(STATE["updates"])
+        state = FakeState()
+        state.state = "leftover"
+        call = FakeCall(f"pg:replace:do:{pid}:{old_pg.id}", OWNER)
+        await botmod.cb_pg_replace_do(call, state)
+        assert state.state is None
+        assert len(STATE["updates"]) == updates_before + 1
+        req = STATE["updates"][-1]
+        assert req["node_id"] == old_pg.id
+        assert req["payload"] == {
+            "name": "newpg",
+            "address": "9.9.9.9",
+            "port": 62060,
+            "api_port": 62061,
+            "server_ca": CERT,
+            "api_key": pg_res.api_key,
+            "connection_type": "grpc",
+        }, req
+        node_now = STATE["nodes"][old_pg.id]
+        assert node_now["id"] == old_pg.id and node_now["name"] == "newpg", node_now
+        assert node_now["address"] == "9.9.9.9" and node_now["port"] == 62060
+        assert node_now["api_port"] == 62061 and node_now["core_config_id"] == 2, node_now
+        assert node_now["status"] == "connected", node_now
+        assert STATE["node_meta"][old_pg.id] == {
+            "server_ca": CERT,
+            "api_key": pg_res.api_key,
+            "connection_type": "grpc",
+        }
+        text, kb = call.message.edits[-1]
+        assert "نود در پنل PasarGuard جایگزین شد" in text, text
+        for needle in (
+            f"Node ID      : {old_pg.id}",
+            "Node Name    : newpg",
+            "Old Name     : oldpg",
+            "Address      : 9.9.9.9",
+            "Service Port : 62060",
+            "API Port     : 62061",
+            "Protocol     : grpc",
+            pg_panel["name"],
+            "Status       : connected 🟢",
+            "نود به پنل وصل شد و آماده استفاده است.",
+        ):
+            assert needle in text, (needle, text)
+        assert pg_res.api_key not in text and CERT not in text and "PRIVATE KEY" not in text
+        assert kb_callbacks(kb) == ["menu:main"], kb_callbacks(kb)
+        assert OWNER not in botmod.LAST_INSTALL and mstore.last_installs() == {}
+        hist = last_hist("panel-replace", "ok")
+        assert hist is not None, mstore.history(10)
+        assert hist["panel_node_id"] == old_pg.id and hist["replaced_node_id"] == old_pg.id
+        assert hist["replaced_node_name"] == "oldpg" and hist["node_name"] == "newpg"
+        assert hist["previous_address"] == "1.1.1.1", hist
+        assert hist["previous_port"] == 10001 and hist["previous_api_port"] == 10002
+        assert hist["panel_id"] == pid and hist["panel_name"] == pg_panel["name"]
+        dump = json.dumps(hist, ensure_ascii=False)
+        assert pg_res.api_key not in dump and CERT not in dump and "PRIVATE KEY" not in dump
+
+        # missing certificate or API key guard (never calls the panel)
+        for extra in ({"cert": ""}, {"key": ""}):
+            bad_res = pg_result(name="nopgcred", **extra)
+            pg_pending(bad_res)
+            updates_before = len(STATE["updates"])
+            call = FakeCall(f"pg:replace:do:{pid}:{old_pg.id}", OWNER)
+            await botmod.cb_pg_replace_do(call, FakeState())
+            assert len(STATE["updates"]) == updates_before
+            text, kb = call.message.edits[-1]
+            assert "جایگزینی نود در پنل ناموفق بود" in text, text
+            assert "گواهی یا API Key نود جدید در دسترس نیست" in text, text
+            cbs = kb_callbacks(kb)
+            assert f"pg:replace:do:{pid}:{old_pg.id}" in cbs, cbs
+            assert f"pg:replace:panel:{pid}" in cbs and "panel:menu" in cbs
+            assert OWNER in botmod.LAST_INSTALL
+            assert OWNER in mstore.last_installs()
+            hist = last_hist("panel-replace", "failed")
+            assert hist is not None and hist["node_name"] == "nopgcred"
+            assert "گواهی یا API Key" in hist["error"]
+            if bad_res.api_key:
+                assert bad_res.api_key not in text
+
+        # duplicate name -> 409 failure, no partial mutation, retry button
+        dup_res = pg_result(name="otherpg")
+        pg_pending(dup_res)
+        old_pg_name_now = STATE["nodes"][old_pg.id]["name"]
+        updates_before = len(STATE["updates"])
+        call = FakeCall(f"pg:replace:do:{pid}:{old_pg.id}", OWNER)
+        await botmod.cb_pg_replace_do(call, FakeState())
+        assert len(STATE["updates"]) == updates_before + 1
+        text, kb = call.message.edits[-1]
+        assert "نودی با نام «otherpg» از قبل در پنل وجود دارد" in text, text
+        assert "already exists" in text
+        assert STATE["nodes"][old_pg.id]["name"] == "newpg"
+        assert OWNER in botmod.LAST_INSTALL
+        cbs = kb_callbacks(kb)
+        assert f"pg:replace:do:{pid}:{old_pg.id}" in cbs, cbs
+        assert f"pg:replace:panel:{pid}" in cbs
+        hist = last_hist("panel-replace", "failed")
+        assert hist is not None and hist["replaced_node_name"] == old_pg_name_now, hist
+        assert hist["node_name"] == "otherpg" and hist["replaced_node_id"] == old_pg.id, hist
+        assert "از قبل" in hist["error"]
+        dump = json.dumps(hist, ensure_ascii=False)
+        assert dup_res.api_key not in text and dup_res.api_key not in dump
+
+        # disabled status is preserved (no reconnect, no wait)
+        STATE["nodes"][old_pg.id]["status"] = "disabled"
+        dis_res = pg_result(
+            name="newpg-disabled", host="9.9.9.10", service_port=62070, api_port=62071
+        )
+        pg_pending(dis_res)
+        updates_before = len(STATE["updates"])
+        call = FakeCall(f"pg:replace:do:{pid}:{old_pg.id}", OWNER)
+        await botmod.cb_pg_replace_do(call, FakeState())
+        assert len(STATE["updates"]) == updates_before + 1
+        text, kb = call.message.edits[-1]
+        assert "Status       : disabled ⚪️" in text, text
+        assert "وضعیت این نود در پنل غیرفعال یا محدود است و حفظ شده است" in text, text
+        node_now = STATE["nodes"][old_pg.id]
+        assert node_now["status"] == "disabled", node_now
+        assert node_now["name"] == "newpg-disabled" and node_now["core_config_id"] == 2
+        hist = last_hist("panel-replace", "ok")
+        assert hist["node_status"] == "disabled" and hist["panel_node_id"] == old_pg.id
+        assert OWNER not in botmod.LAST_INSTALL
+
+        # ---------------- Rebecca picker / list / refresh / filters ----------------
+        rb_pending(rb_result(name="newrb"))
+        call = FakeCall("rb:replace:panel:999", OWNER)
+        await botmod.cb_rb_replace(call, FakeState())
+        msg = call.message.sent[-1]
+        assert "پنل Rebecca انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست" in msg.initial
+        cbs = kb_callbacks(msg.reply_markup)
+        assert f"rb:replace:panel:{rpid}" in cbs and "rbpanel:menu" in cbs, cbs
+
+        state = FakeState()
+        state.state = "leftover"
+        call = FakeCall(f"rb:replace:panel:{rpid}", OWNER)
+        await botmod.cb_rb_replace(call, state)
+        assert state.state is None
+        text, kb = call.message.sent[-1].edits[-1]
+        assert "جایگزینی نود در پنل Rebecca" in text and "newrb" in text, text
+        for needle in (
+            rb_panel["name"],
+            rb_panel["url"],
+            "گواهی و کلید خصوصی نود قدیمی",
+        ):
+            assert needle in text, (needle, text)
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:pick:{rpid}:{old_rb.id}" in cbs, cbs
+        assert f"rb:replace:pick:{rpid}:{dup_rb.id}" in cbs, cbs
+        assert f"rb:replace:pick:{rpid}:{nocert_rb.id}" in cbs, cbs
+        assert f"rb:replace:pick:{rpid}:{deleted_rb.id}" not in cbs, cbs
+        assert f"rb:replace:panel:{rpid}" in cbs and "rb:panel" in cbs and "rbpanel:cancel" in cbs
+        buttons = [(b.text, b.callback_data) for row in kb.inline_keyboard for b in row]
+        assert any(
+            "oldrb" in label and cb == f"rb:replace:pick:{rpid}:{old_rb.id}"
+            for label, cb in buttons
+        ), buttons
+        nocert_label = next(
+            label for label, cb in buttons if cb == f"rb:replace:pick:{rpid}:{nocert_rb.id}"
+        )
+        assert nocert_label.startswith("⚠️ "), nocert_label
+
+        # list error with wrong credentials
+        mstore.update_panel("rebecca", rpid, password="wrong")
+        try:
+            call = FakeCall(f"rb:replace:panel:{rpid}", OWNER)
+            await botmod.cb_rb_replace(call, FakeState())
+            text, kb = call.message.sent[-1].edits[-1]
+            assert "دریافت لیست نودها ناموفق بود" in text, text
+            assert "Incorrect username or password" in text, text
+            cbs = kb_callbacks(kb)
+            assert (
+                f"rb:replace:panel:{rpid}" in cbs
+                and "rbpanel:menu" in cbs
+                and "rbpanel:cancel" in cbs
+            ), cbs
+        finally:
+            mstore.update_panel("rebecca", rpid, password="rb-secret")
+
+        # all nodes deleted -> empty list guidance
+        rb_statuses = {nid: node["status"] for nid, node in RB_STATE["nodes"].items()}
+        for node in RB_STATE["nodes"].values():
+            node["status"] = "deleted"
+        try:
+            call = FakeCall(f"rb:replace:panel:{rpid}", OWNER)
+            await botmod.cb_rb_replace(call, FakeState())
+            text, kb = call.message.sent[-1].edits[-1]
+            assert "در این پنل Rebecca هیچ نودی برای جایگزینی وجود ندارد" in text, text
+            cbs = kb_callbacks(kb)
+            assert f"rb:replace:panel:{rpid}" in cbs and "rb:panel" in cbs and "rbpanel:cancel" in cbs
+        finally:
+            for nid, status_value in rb_statuses.items():
+                RB_STATE["nodes"][nid]["status"] = status_value
+
+        # ---------------- Rebecca pick / confirm / guards ----------------
+        rb_res = rb_result(name="newrb")
+        rb_pending(rb_res)
+        call = FakeCall(f"rb:replace:pick:999:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_pick(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "پنل Rebecca انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست" in text, text
+        assert f"rb:replace:panel:{rpid}" in kb_callbacks(kb)
+
+        call = FakeCall(f"rb:replace:pick:{rpid}:9999", OWNER)
+        await botmod.cb_rb_replace_pick(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "نود انتخاب‌شده در پنل Rebecca پیدا نشد" in text, text
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:panel:{rpid}" in cbs and "rbpanel:cancel" in cbs
+
+        call = FakeCall(f"rb:replace:pick:{rpid}:{nocert_rb.id}", OWNER)
+        await botmod.cb_rb_replace_pick(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "گواهی یا کلید خصوصی این نود را برنگرداند" in text, text
+        assert "جایگزینی بدون این گواهی ممکن نیست" in text
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:panel:{rpid}" in cbs and "rbpanel:cancel" in cbs
+        assert not any(cb.startswith("rb:replace:do:") for cb in cbs), cbs
+
+        call = FakeCall(f"rb:replace:pick:{rpid}:{old_rb.id}", OWNER)
+        state = FakeState()
+        state.state = "leftover"
+        await botmod.cb_rb_replace_pick(call, state)
+        assert state.state is None
+        text, kb = call.message.edits[-1]
+        assert "تأیید جایگزینی نود در پنل Rebecca" in text, text
+        for needle in (
+            "oldrb",
+            "2.2.2.2",
+            "20001",
+            "20002",
+            "newrb",
+            "10.0.0.50",
+            "62050",
+            "62051",
+            "connected",
+            rb_panel["name"],
+            rb_panel["url"],
+        ):
+            assert needle in text, (needle, text)
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:do:{rpid}:{old_rb.id}" in cbs, cbs
+        assert f"rb:replace:panel:{rpid}" in cbs and "rbpanel:cancel" in cbs
+        assert RB_PENDING_KEY not in text and CERT not in text and "PRIVATE KEY" not in text
+        assert RB_STATE["nodes"][old_rb.id]["name"] == "oldrb"
+
+        # pick list failure (wrong password) is surfaced with retry
+        mstore.update_panel("rebecca", rpid, password="wrong")
+        try:
+            call = FakeCall(f"rb:replace:pick:{rpid}:{old_rb.id}", OWNER)
+            await botmod.cb_rb_replace_pick(call, FakeState())
+            text, kb = call.message.edits[-1]
+            assert "دریافت اطلاعات نود ناموفق بود" in text, text
+            assert "Incorrect username or password" in text, text
+            cbs = kb_callbacks(kb)
+            assert f"rb:replace:panel:{rpid}" in cbs and "rbpanel:menu" in cbs
+        finally:
+            mstore.update_panel("rebecca", rpid, password="rb-secret")
+
+        # do guards: invalid panel, busy lock
+        updates_before = len(RB_STATE["updates"])
+        call = FakeCall(f"rb:replace:do:999:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "پنل Rebecca انتخاب‌شده پیدا نشد یا تنظیماتش کامل نیست" in text, text
+        assert f"rb:replace:panel:{rpid}" in kb_callbacks(kb)
+        assert len(RB_STATE["updates"]) == updates_before
+
+        async with botmod.install_lock:
+            call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+            await botmod.cb_rb_replace_do(call, FakeState())
+        assert "یک عملیات دیگر در حال اجراست" in call.message.sent[-1].initial
+        assert len(RB_STATE["updates"]) == updates_before
+        assert OWNER in botmod.LAST_REBECCA
+
+        # missing missing old node / missing old cert / invalid PEM pair
+        rb_pending(rb_result(name="newrb"))
+        call = FakeCall(f"rb:replace:do:{rpid}:9999", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "جایگزینی نود در پنل Rebecca ناموفق بود" in text, text
+        assert "نود انتخاب‌شده در پنل Rebecca پیدا نشد" in text, text
+        assert len(RB_STATE["updates"]) == updates_before
+        assert OWNER in botmod.LAST_REBECCA
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and "پیدا نشد" in hist["error"]
+
+        call = FakeCall(f"rb:replace:do:{rpid}:{nocert_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "جایگزینی نود در پنل Rebecca ناموفق بود" in text, text
+        assert "گواهی یا کلید خصوصی نود قدیمی را برنگرداند" in text, text
+        assert len(RB_STATE["updates"]) == updates_before
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and hist["replaced_node_name"] == "nocert"
+        assert OWNER in botmod.LAST_REBECCA
+
+        call = FakeCall(f"rb:replace:do:{rpid}:{badcert_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "جایگزینی نود در پنل Rebecca ناموفق بود" in text, text
+        assert "گواهی/کلید نود قدیمی قابل استفاده نیست" in text, text
+        assert len(RB_STATE["updates"]) == updates_before
+        assert OWNER in botmod.LAST_REBECCA
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and "قابل استفاده نیست" in hist["error"]
+
+        # missing SSH password -> failed history, no swap, no panel call
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = None
+        restore_mode["error"] = None
+        rb_pending(rb_result(name="newrb-nopass", host="10.0.0.51"))
+        call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "جایگزینی نود در پنل Rebecca ناموفق بود" in text, text
+        assert "رمز SSH سرور نود جدید در دسترس نیست" in text, text
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:do:{rpid}:{old_rb.id}" in cbs, cbs
+        assert f"rb:replace:panel:{rpid}" in cbs and "rbpanel:menu" in cbs and "rbpanel:cancel" in cbs
+        assert not swap_calls and not restore_calls
+        assert len(RB_STATE["updates"]) == updates_before
+        assert OWNER in botmod.LAST_REBECCA and OWNER in mstore.last_installs("rebecca")
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and "رمز SSH" in hist["error"]
+        assert hist["node_name"] == "newrb-nopass"
+
+        # swap failure -> no panel update, failed history, retry button
+        reset_old_rb()
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = RebeccaError("انتقال گواهی: خطای تست")
+        rb_pending(rb_result(name="newrb"))
+        call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "جایگزینی نود در پنل Rebecca ناموفق بود" in text, text
+        assert "انتقال گواهی: خطای تست" in text, text
+        assert len(swap_calls) == 1 and not restore_calls
+        assert len(RB_STATE["updates"]) == updates_before
+        assert OWNER in botmod.LAST_REBECCA
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:do:{rpid}:{old_rb.id}" in cbs, cbs
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and "انتقال گواهی: خطای تست" in hist["error"]
+        assert hist["replaced_node_name"] == "oldrb"
+        swap_mode["error"] = None
+
+        # success: old cert/key swapped onto new server, then in-place PUT
+        reset_old_rb()
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = None
+        restore_mode["error"] = None
+        rb_res = rb_result(name="newrb")
+        rb_pending(rb_res)
+        updates_before = len(RB_STATE["updates"])
+        state = FakeState()
+        state.state = "leftover"
+        call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, state)
+        assert state.state is None
+        assert len(swap_calls) == 1 and not restore_calls, (len(swap_calls), len(restore_calls))
+        target, sent_cert, sent_key = swap_calls[0]
+        assert isinstance(target, RebeccaTarget)
+        assert target.node_name == "newrb" and target.host == "10.0.0.50", target
+        assert target.ssh_port == 22 and target.password == "ssh-password", target
+        assert target.channel == "latest" and target.service_port == 62050, target
+        assert target.api_port == 62051, target
+        assert sent_cert == CERT, sent_cert[:80]
+        assert sent_key == RB_PENDING_KEY, sent_key[:80]
+        assert len(RB_STATE["updates"]) == updates_before + 1
+        req = RB_STATE["updates"][-1]
+        assert req["node_id"] == old_rb.id, req
+        assert req["payload"] == {
+            "name": "newrb",
+            "address": "10.0.0.50",
+            "port": 62050,
+            "control_port": 62050,
+            "api_port": 62051,
+        }, req
+        for forbidden in ("certificate", "certificate_key"):
+            assert forbidden not in req["payload"], req
+        node_now = RB_STATE["nodes"][old_rb.id]
+        assert node_now["id"] == old_rb.id and node_now["name"] == "newrb", node_now
+        assert node_now["address"] == "10.0.0.50", node_now
+        assert node_now["port"] == 62050 and node_now["control_port"] == 62050
+        assert node_now["api_port"] == 62051 and node_now["status"] == "connected", node_now
+        assert RB_STATE["created_certs"][old_rb.id] == (CERT, RB_PENDING_KEY)
+        text, kb = call.message.edits[-1]
+        assert "نود در پنل Rebecca جایگزین شد" in text, text
+        for needle in (
+            f"Node ID      : {old_rb.id}",
+            "Node Name    : newrb",
+            "Old Name     : oldrb",
+            "Address      : 10.0.0.50",
+            "Control Port : 62050",
+            "API Port     : 62051",
+            rb_panel["name"],
+            "Status       : connected 🟢",
+            "نود به پنل وصل شد و آماده استفاده است.",
+        ):
+            assert needle in text, (needle, text)
+        assert RB_PENDING_KEY not in text and "PRIVATE KEY" not in text
+        assert CERT not in text and "ssh-password" not in text and "rb-secret" not in text
+        assert kb_callbacks(kb) == ["menu:main"], kb_callbacks(kb)
+        assert OWNER not in botmod.LAST_REBECCA
+        assert mstore.last_installs("rebecca") == {}
+        hist = last_hist("rebecca-panel-replace", "ok")
+        assert hist is not None, mstore.history(10)
+        assert hist["panel_node_id"] == old_rb.id and hist["replaced_node_id"] == old_rb.id
+        assert hist["replaced_node_name"] == "oldrb" and hist["node_name"] == "newrb"
+        assert hist["previous_address"] == "2.2.2.2", hist
+        assert hist["previous_port"] == 20001 and hist["previous_api_port"] == 20002
+        assert hist["panel_id"] == rpid and hist["panel_name"] == rb_panel["name"]
+        assert "cert_restored" not in hist
+        dump = json.dumps(hist, ensure_ascii=False)
+        for secret in (RB_PENDING_KEY, "PRIVATE KEY", "ssh-password", "rb-secret", CERT):
+            assert secret not in dump, secret
+
+        # definitive 409 panel error -> old new-server cert restored
+        reset_old_rb()
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = None
+        restore_mode["error"] = None
+        rb_pending(rb_result(name="duprb"))
+        updates_before = len(RB_STATE["updates"])
+        call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "نودی با نام «duprb» از قبل در پنل Rebecca وجود دارد" in text, text
+        assert "already exists" in text, text
+        assert len(swap_calls) == 1 and len(restore_calls) == 1, (len(swap_calls), len(restore_calls))
+        assert restore_calls[0][0] is swap_calls[0][0]
+        assert len(RB_STATE["updates"]) == updates_before + 1
+        assert RB_STATE["nodes"][old_rb.id]["name"] == "oldrb"
+        assert OWNER in botmod.LAST_REBECCA
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:do:{rpid}:{old_rb.id}" in cbs, cbs
+        assert f"rb:replace:panel:{rpid}" in cbs
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and hist.get("cert_restored") is True, hist
+        assert "از قبل در پنل Rebecca وجود دارد" in hist["error"]
+        assert RB_PENDING_KEY not in text and "ssh-password" not in text
+
+        # rollback failure is reported in message + history
+        reset_old_rb()
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = None
+        restore_mode["error"] = RebeccaError("بازگردانی تست شکست خورد")
+        rb_pending(rb_result(name="duprb"))
+        call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        text, kb = call.message.edits[-1]
+        assert "بازگردانی گواهی قبلی سرور جدید ناموفق بود" in text, text
+        assert "بازگردانی تست شکست خورد" in text, text
+        assert len(swap_calls) == 1 and len(restore_calls) == 1
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and hist.get("cert_restored") is False, hist
+        assert "بازگردانی گواهی قبلی سرور جدید ناموفق بود" in hist["error"]
+        assert OWNER in botmod.LAST_REBECCA
+        restore_mode["error"] = None
+
+        # ambiguous update outcome (status=None) leaves the cert untouched
+        reset_old_rb()
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = None
+        restore_mode["error"] = None
+        rb_pending(rb_result(name="newrb-ambig"))
+
+        class AmbiguousUpdateClient:
+            def __init__(self, inner):
+                self._inner = inner
+
+            async def list_nodes(self):
+                return await self._inner.list_nodes()
+
+            async def update_node(self, *args, **kwargs):
+                raise PanelError("شبیه‌سازی قطعی شبکه در به‌روزرسانی", status=None)
+
+        botmod._rebecca_panel_client_for = lambda panel: AmbiguousUpdateClient(
+            RebeccaPanel(panel["url"], panel["username"], panel["password"])
+        )
+        try:
+            call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+            await botmod.cb_rb_replace_do(call, FakeState())
+        finally:
+            botmod._rebecca_panel_client_for = orig_rb_client_for
+        text, kb = call.message.edits[-1]
+        assert "نتیجه درخواست به‌روزرسانی پنل نامشخص است" in text, text
+        assert "گواهی فعلی سرور جدید تغییر داده نشد" in text, text
+        assert "شبیه‌سازی قطعی شبکه در به‌روزرسانی" in text
+        assert len(swap_calls) == 1 and not restore_calls
+        assert OWNER in botmod.LAST_REBECCA
+        cbs = kb_callbacks(kb)
+        assert f"rb:replace:do:{rpid}:{old_rb.id}" in cbs, cbs
+        hist = last_hist("rebecca-panel-replace", "failed")
+        assert hist is not None and "cert_restored" in hist and hist["cert_restored"] is None
+        assert "نتیجه درخواست به‌روزرسانی پنل نامشخص است" in hist["error"]
+        assert RB_PENDING_KEY not in text
+
+        # disabled status is preserved and skips connectivity polling
+        reset_old_rb()
+        RB_STATE["nodes"][old_rb.id]["status"] = "disabled"
+        RB_STATE["nodes"][old_rb.id]["message"] = ""
+        swap_calls.clear()
+        restore_calls.clear()
+        swap_mode["error"] = None
+        restore_mode["error"] = None
+        rb_pending(rb_result(name="newrb-disabled"))
+        updates_before = len(RB_STATE["updates"])
+        call = FakeCall(f"rb:replace:do:{rpid}:{old_rb.id}", OWNER)
+        await botmod.cb_rb_replace_do(call, FakeState())
+        assert len(swap_calls) == 1 and not restore_calls
+        assert len(RB_STATE["updates"]) == updates_before + 1
+        text, kb = call.message.edits[-1]
+        assert "Status       : disabled ⚪️" in text, text
+        assert "وضعیت این نود در پنل غیرفعال یا محدود است و حفظ شده است" in text, text
+        node_now = RB_STATE["nodes"][old_rb.id]
+        assert node_now["status"] == "disabled" and node_now["name"] == "newrb-disabled", node_now
+        assert node_now["id"] == old_rb.id and node_now["address"] == "10.0.0.50"
+        hist = last_hist("rebecca-panel-replace", "ok")
+        assert hist is not None and hist["node_status"] == "disabled"
+        assert hist["panel_node_id"] == old_rb.id
+        assert OWNER not in botmod.LAST_REBECCA and mstore.last_installs("rebecca") == {}
+    finally:
+        botmod.store = saved_store
+        botmod.LAST_INSTALL.clear()
+        botmod.LAST_INSTALL.update(saved_last_install)
+        botmod.LAST_REBECCA.clear()
+        botmod.LAST_REBECCA.update(saved_last_rebecca)
+        botmod._RB_CERT_FETCHING.clear()
+        botmod._RB_CERT_FETCHING.update(saved_fetching)
+        botmod.SESSIONS.clear()
+        botmod.SESSIONS.update(saved_sessions)
+        PasarGuardPanel.wait_connected = saved_pg_wait
+        RebeccaPanel.wait_connected = saved_rb_wait
+        botmod.swap_rebecca_certificate = orig_swap
+        botmod.restore_rebecca_certificate = orig_restore
+        botmod._rebecca_panel_client_for = orig_rb_client_for
+        STATE.clear()
+        STATE.update(saved_pg_state)
+        RB_STATE.clear()
+        RB_STATE.update(saved_rb_state)
+    print("PANEL_REPLACE_OK")
+
+
 def test_backup_archive_and_restore():
     root, data = _make_project(1, include_env=True, include_history=True)
     out = tempfile.mkdtemp(prefix="pg-bk-out-")
@@ -3513,6 +5174,8 @@ asyncio.run(run_rebecca_bot_handler_tests())
 test_multi_panel_storage()
 asyncio.run(test_multi_panel_handlers())
 asyncio.run(test_ui_navigation_and_logs_security())
+asyncio.run(test_rebecca_cert_swap_helpers())
+asyncio.run(test_panel_replace())
 server.shutdown()
 rb_server.shutdown()
 rb_prefix_server.shutdown()

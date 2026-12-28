@@ -49,7 +49,7 @@ Auto-Node/
 ├── setup-vps.sh            # Idempotent VPS setup/sync script; preserves .env and data/
 ├── install.sh              # GitHub tarball download + one-step VPS installer
 ├── install-hosting.sh      # One-step shared-hosting installer (no root/systemd)
-├── README.md               # Full operator documentation (Persian)
+├── README.md               # Full operator documentation (English)
 ├── REVIEW_PACKAGE.md       # This file
 ├── panel-test.py           # Full offline test suite (mocks only)
 └── compile-check.py        # Portable syntax check for the 7 runtime modules

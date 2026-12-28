@@ -1,211 +1,212 @@
 # Auto Node
 
-**Auto Node** یک ربات تلگرام **خصوصی و تک‌مالک** برای نصب و مدیریت نودهای **PasarGuard** و **Rebecca** روی سرورهای Ubuntu از طریق SSH است. ربات نام نود، آدرس سرور، رمز root و پورت‌های سرویس/API را می‌گیرد، نصب را غیرتعاملی انجام می‌دهد، وضعیت را زنده نشان می‌دهد و در پایان مشخصات اتصال و گواهی SSL را ارسال می‌کند.
+**Auto Node** is a **private, single-owner** Telegram bot for installing and managing **PasarGuard** and **Rebecca** nodes on Ubuntu servers over SSH. The bot asks for the node name, server address, root password, and service/API ports, performs the installation non-interactively, shows live status, and sends the connection details and SSL certificate at the end.
 
-این نسخه عمومی شامل نصب و مدیریت نودها، مدیریت چند پنل، مانیتورینگ سرورها و بکاپ/ری‌استور است. همه دکمه‌ها شیشه‌ای هستند و فقط مالک (و ادمین‌های تعیین‌شده توسط او) به ربات دسترسی دارند.
+This public edition includes node installation and management, multi-panel management, server monitoring, and backup/restore. All buttons are inline, and only the owner (and admins designated by the owner) can access the bot.
 
-> ✅ قابل نصب روی **سرور / VPS (Ubuntu / Debian)** و **هاست اشتراکی (cPanel / DirectAdmin)** — بدون نیاز به root روی هاست.
+> ✅ Can be installed on a **server / VPS (Ubuntu / Debian)** and **shared hosting (cPanel / DirectAdmin)** — no root required on hosting.
 >
-> ⭐ اگر این پروژه کاربردی بود، لطفاً به [Auto-Node](https://github.com/onlyoneiliya/Auto-Node) در GitHub **Star** بدهید.  
-> If you find this project useful, please give it a ⭐ star on GitHub.
+> ⭐ If you find this project useful, please give [Auto-Node](https://github.com/onlyoneiliya/Auto-Node) a star on GitHub.
 
 ---
 
-## نصب سریع روی سرور (سه مرحله)
+## Quick Server Installation (3 Steps)
 
-1. در تلگرام از [@BotFather](https://t.me/BotFather) با `/newbot` توکن ربات را بگیرید.
-2. از [@userinfobot](https://t.me/userinfobot) آیدی عددی حساب خود را بگیرید؛ همین عدد `ADMIN_ID` است.
-3. روی VPS (Ubuntu 22.04/24.04 یا Debian) با دسترسی root این دستور یک‌خطی را اجرا کنید:
+1. In Telegram, get a bot token from [@BotFather](https://t.me/BotFather) using `/newbot`.
+2. Get your numeric account ID from [@userinfobot](https://t.me/userinfobot); this number is `ADMIN_ID`.
+3. On your VPS (Ubuntu 22.04/24.04 or Debian) with root access, run this one-line command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/onlyoneiliya/Auto-Node/main/install.sh -o /tmp/auto-node-install.sh && bash /tmp/auto-node-install.sh
 ```
 
-> اگر با کاربر عادی (نه root) وارد شده‌اید، به‌جای `bash` از `sudo bash` استفاده کنید.
+> If you are logged in as a regular user (not root), use `sudo bash` instead of `bash`.
 
-اسکریپت از شما **BOT_TOKEN** (مخفی) و **ADMIN_ID** را می‌پرسد، فرمت آن‌ها را بررسی می‌کند، `.env` را با مود `600` می‌سازد، پیش‌نیازها، virtualenv و سرویس systemd را نصب می‌کند و در پایان سرویس را راه‌اندازی می‌کند. بعد از دیدن پیام موفقیت، ربات را در تلگرام باز کنید و `/start` بزنید.
+The script asks for **BOT_TOKEN** (hidden) and **ADMIN_ID**, validates their format, creates `.env` with mode `600`, installs prerequisites, the virtualenv, and the systemd service, and starts the service at the end. After seeing the success message, open the bot in Telegram and send `/start`.
 
-نصب بدون پرسش (اختیاری):
+Unattended installation (optional):
 
 ```bash
 BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash /tmp/auto-node-install.sh
 ```
 
-یا از نسخه clone شده:
+Or from a cloned copy:
 
 ```bash
 git clone https://github.com/onlyoneiliya/Auto-Node.git && cd Auto-Node && bash install.sh
 ```
 
-> `install.sh` و `setup-vps.sh` هرگز `.env` یا پوشه `data/` موجود را بازنویسی نمی‌کنند. اگر `BOT_TOKEN` و `ADMIN_ID` از قبل تنظیم شده باشند، دوباره پرسیده نمی‌شوند.
+> `install.sh` and `setup-vps.sh` never overwrite an existing `.env` or `data/` directory. If `BOT_TOKEN` and `ADMIN_ID` are already set, they are not asked again.
 
-### مدیریت سرویس
+### Service Management
 
 ```bash
 systemctl status auto-node --no-pager
-journalctl -u auto-node -f                    # لاگ زنده
-systemctl restart auto-node                  # بعد از تغییر .env
+journalctl -u auto-node -f                    # live logs
+systemctl restart auto-node                  # after changing .env
 ```
 
-| کلید `.env` | توضیح |
+| `.env` key | Description |
 | --- | --- |
-| `BOT_TOKEN` | توکن ربات از BotFather |
-| `ADMIN_ID` | آیدی عددی مالک ربات |
-| `LOG_LEVEL` | `DEBUG`، `INFO` یا `WARNING` (از Settings ربات هم قابل تغییر است) |
-| `DATA_DIR` | اختیاری؛ مسیر داده‌ها (پیش‌فرض: `<پوشه پروژه>/data`) |
+| `BOT_TOKEN` | Bot token from BotFather |
+| `ADMIN_ID` | Numeric ID of the bot owner |
+| `LOG_LEVEL` | `DEBUG`, `INFO`, or `WARNING` (also changeable from bot Settings) |
+| `DATA_DIR` | Optional; data path (default: `<project folder>/data`) |
 
-### نصب روی هاست (بدون root / systemd)
+### Hosting Installation (no root / systemd)
 
-برای هاست اشتراکی (cPanel / DirectAdmin) یا هر حساب لینوکسی بدون root و systemd:
+For shared hosting (cPanel / DirectAdmin) or any Linux account without root and systemd:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/onlyoneiliya/Auto-Node/main/install-hosting.sh -o /tmp/auto-node-hosting.sh && bash /tmp/auto-node-hosting.sh
 ```
 
-- نصب پیش‌فرض در `~/auto-node` انجام می‌شود (قابل تغییر با `AUTO_NODE_DIR=/path`).
-- مراحل مثل سرور است: `bot token` و `admin id` پرسیده می‌شوند، `.env` با مود `600` ساخته می‌شود، وابستگی‌ها در virtualenv نصب و ربات در پس‌زمینه اجرا می‌شود.
-- پیش‌نیاز: **Python 3.10+**، pip/venv، خروجی اینترنت به تلگرام و SSH سرورهای هدف، و امکان اجرای پروسه پس‌زمینه یا cron. اگر پایتون پیش‌فرض هاست قدیمی است: `PYTHON_BIN=/path/to/python3.10`.
-- مدیریت روی هاست:
+- Default install location is `~/auto-node` (change with `AUTO_NODE_DIR=/path`).
+- Steps are the same as on a server: `bot token` and `admin id` are requested, `.env` is created with mode `600`, dependencies are installed in a virtualenv, and the bot runs in the background.
+- Requirements: **Python 3.10+**, pip/venv, outbound internet access to Telegram and SSH access to target servers, and the ability to run background processes or cron. If the host's default Python is old: `PYTHON_BIN=/path/to/python3.10`.
+- Management on hosting:
   ```bash
   bash ~/auto-node/auto-node-host-ctl.sh status
   bash ~/auto-node/auto-node-host-ctl.sh restart
   bash ~/auto-node/auto-node-host-ctl.sh logs
   bash ~/auto-node/auto-node-host-ctl.sh stop
   ```
-- اگر `crontab` موجود باشد، یک cron watchdog هر دقیقه اضافه می‌شود تا ربات بعد از ری‌استور یا توقف ناخواسته دوباره بالا بیاید (با `AUTO_NODE_SKIP_CRON=1` می‌توانید غیرفعال کنید).
-- نصب بدون پرسش: `BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash /tmp/auto-node-hosting.sh`
-- `.env` و `data/` قبلی حفظ می‌شوند؛ اجرای دوباره اسکریپت نسخه کد را به‌روز و ربات را ری‌استارت می‌کند.
+- If `crontab` is available, a cron watchdog is added to run every minute so the bot comes back after a restore or unexpected stop (disable with `AUTO_NODE_SKIP_CRON=1`).
+- Unattended installation: `BOT_TOKEN="123456789:AA..." ADMIN_ID="123456789" bash /tmp/auto-node-hosting.sh`
+- Existing `.env` and `data/` are preserved; re-running the script updates the code version and restarts the bot.
 
 ---
 
-## استفاده از ربات
+## Using the Bot
 
-در تلگرام `/start` یا `/menu` بفرستید. منوی اصلی شامل این بخش‌هاست:
+Send `/start` or `/menu` in Telegram. The main menu includes:
 
-- **🚀 افزودن نود** → **🚀 نود PasarGuard** یا **🦀 نود Rebecca**
-- **🖥 سرورها** → فهرست سرورهای ذخیره‌شده، افزودن/ویرایش سرور، مشاهده رمز و مانیتورینگ هر سرور
-- **📊 مانیتورینگ** → وضعیت منابع و آفلاین/آنلاین بودن سرورها
-- فقط مالک: **🌐 پنل‌ها**، **👥 Admins**، **⚙️ Settings**، **💾 تنظیمات بکاپ**
+- **🚀 Add Node** → **🚀 PasarGuard Node** or **🦀 Rebecca Node**
+- **🖥 Servers** → list of saved servers, add/edit server, view password, and per-server monitoring
+- **📊 Monitoring** → resource status and server online/offline state
+- Owner only: **🌐 Panels**, **👥 Admins**, **⚙️ Settings**, **💾 Backup Settings**
 
-### نصب نود PasarGuard
+> The bot interface itself is in Persian; the button names below are translated into English.
 
-مراحل: نام نود → آدرس سرور (`IP` یا `IP:PORT`) → رمز root → **Service Port** → **API Port** → میرور (داخلی ArvanCloud یا مستقیم).
+### PasarGuard Node Installation
 
-- هیچ پورت پیش‌فرض یا پیشنهادی وجود ندارد؛ پورت‌های سرویس و API باید متفاوت باشند و از سمت پنل قابل دسترس باشند.
-- رمز root پس از دریافت از چت حذف می‌شود و در جریان عملیات فقط در حافظه است.
-- در پایان: پیام مشخصات اتصال (`Node Name / Server IP / SSH Port / Service Port / API Port / API Key`) و گواهی `ssl_cert.pem` (به‌صورت متن و فایل `.pem`) ارسال می‌شود.
-- اگر پنل کامل تنظیم شده باشد، دکمه **🌐 ثبت نود در پنل** برای ساخت نود در پنل نمایش داده می‌شود.
-- **♻️ جایگزینی نود دیگر در پنل:** نود جدید را به‌جای یک نود موجود همان پنل ثبت می‌کند؛ `Node ID`، Core و وضعیت `disabled/limited` نود قدیمی حفظ می‌شود و فقط نام، آدرس، پورت‌ها، گواهی و API Key با مقادیر نود جدید عوض می‌شوند.
+Steps: node name → server address (`IP` or `IP:PORT`) → root password → **Service Port** → **API Port** → mirror (ArvanCloud domestic or direct).
 
-### نصب نود Rebecca
+- There are no default or suggested ports; service and API ports must be different and reachable from the panel.
+- The root password is deleted from chat after receipt and exists only in memory during the operation.
+- At the end, a connection details message (`Node Name / Server IP / SSH Port / Service Port / API Port / API Key`) and the `ssl_cert.pem` certificate (as text and a `.pem` file) are sent.
+- If a complete panel is configured, the **🌐 Register Node in Panel** button is shown to create the node in the panel.
+- **♻️ Replace Another Node in Panel:** registers the new node in place of an existing node in the same panel; the old node's `Node ID`, Core, and `disabled/limited` state are preserved, and only the name, address, ports, certificate, and API Key are replaced with the new node's values.
 
-دکمه **🚀 افزودن نود** → **🦀 نود Rebecca**. مراحل: نام نود → کانال ریلیز (`latest` یا `dev`) → آدرس و رمز SSH (در صورت نبود سشن ذخیره‌شده) → `SERVICE_PORT` → `XRAY_API_PORT` → روش گواهی:
+### Rebecca Node Installation
 
-- **📋 وارد کردن دستی bundle:** متن گواهی و کلید خصوصی را پیست کنید یا فایل `.pem`/`.txt` بفرستید.
-- **🌐 دریافت گواهی از پنل Rebecca:** ربات گواهی/کلید و `certificate_token` را از پنل می‌گیرد و پس از نصب، نود را در همان پنل صادرکننده ثبت می‌کند.
+**🚀 Add Node** → **🦀 Rebecca Node**. Steps: node name → release channel (`latest` or `dev`) → SSH address and password (if no saved session) → `SERVICE_PORT` → `XRAY_API_PORT` → certificate method:
 
-در پایان مشخصات اتصال، CN و SHA-256 گواهی و فایل `.pem` ارسال می‌شود. اگر گواهی نود را در پنل دوباره ساختید، bundle جدید را دوباره با ربات نصب کنید.
+- **📋 Manually enter bundle:** paste the certificate text and private key, or send a `.pem`/`.txt` file.
+- **🌐 Fetch certificate from Rebecca panel:** the bot gets the certificate/key and `certificate_token` from the panel and, after installation, registers the node in the same issuing panel.
 
-- **♻️ جایگزینی نود دیگر Rebecca:** با انتخاب یک نود موجود، گواهی و کلید خصوصی نود قدیمی از پنل Rebecca خوانده و روی سرور نود جدید نصب می‌شود؛ سپس همان نود با نام، آدرس و پورت‌های جدید به‌روزرسانی می‌شود. در صورت خطای قطعی پنل، گواهی قبلی سرور جدید بازگردانده می‌شود.
+At the end, connection details, certificate CN and SHA-256, and a `.pem` file are sent. If you regenerate the node certificate in the panel, reinstall the new bundle with the bot.
 
-### پنل‌ها (فقط مالک)
+- **♻️ Replace Another Rebecca Node:** by selecting an existing node, the old node's certificate and private key are read from the Rebecca panel and installed on the new node's server; then the same node is updated with the new name, address, and ports. On a definitive panel error, the new server's previous certificate is restored.
 
-- در **🌐 پنل‌ها** می‌توانید هر تعداد پنل PasarGuard و Rebecca اضافه، ویرایش، متصل به پنل پیش‌فرض یا حذف کنید.
-- با **🔌 تست اتصال** می‌توانید اتصال پنل را بررسی کنید و با **⭐️ پیش‌فرض** پنل دلخواه را انتخاب کنید.
-- هنگام ثبت نود، اگر چند پنل کامل باشد پنل مقصد پرسیده می‌شود. خطای نام تکراری (409) با پیام مناسب نمایش داده می‌شود.
-- رمز پنل‌ها هرگز در پیام‌ها چاپ نمی‌شود و پیام حاوی رمز از چت حذف می‌شود.
+### Panels (Owner Only)
 
-### دسترسی‌ها
+- In **🌐 Panels**, you can add, edit, set as default, or delete any number of PasarGuard and Rebecca panels.
+- Use **🔌 Test Connection** to check a panel connection and **⭐️ Default** to choose the preferred panel.
+- When registering a node, if multiple panels are complete, the target panel is requested. Duplicate name errors (409) are shown with an appropriate message.
+- Panel passwords are never printed in messages, and any message containing a password is deleted from chat.
 
-| نقش | تعیین‌کننده | دسترسی |
+### Access Control
+
+| Role | Determined by | Access |
 | --- | --- | --- |
-| 👑 مالک | `ADMIN_ID` در `.env` | همه‌چیز: نصب، سرورها، مانیتورینگ، پنل‌ها، لاگ‌ها، تنظیمات، بکاپ/ری‌استور، مدیریت ادمین‌ها |
-| 👤 ادمین | افزوده‌شده از منوی Admins | نصب نود، مدیریت سرورها، ثبت نود در پنل و مانیتورینگ |
-| ⛔️ بقیه | — | هیچ پاسخی نمی‌گیرند و میدل‌ور آن‌ها را حذف می‌کند |
+| 👑 Owner | `ADMIN_ID` in `.env` | Everything: installation, servers, monitoring, panels, logs, settings, backup/restore, admin management |
+| 👤 Admin | Added from the Admins menu | Node installation, server management, node registration in panels, and monitoring |
+| ⛔️ Others | — | Receive no response; middleware drops them |
 
-**Settings مالک:** مدیریت **Log Level**، **بازه مانیتورینگ** (۳۰/۶۰/۱۲۰/۳۰۰ ثانیه)، **بکاپ روزانه**، **ری‌استور** و ورود به **لاگ‌ها** (Bot Logs و Install History).
+**Owner Settings:** manage **Log Level**, **Monitoring Interval** (30/60/120/300 seconds), **Daily Backup**, **Restore**, and open **Logs** (Bot Logs and Install History).
 
-**مانیتورینگ:** هر ۶۰ ثانیه (پیش‌فرض) از طریق SSH بدون نصب agent روی سرورها؛ CPU، RAM، دیسک، Load و آفلاین بودن. هشدارها فقط برای مالک ارسال می‌شوند.
-
----
-
-## بکاپ و ری‌استور
-
-### بکاپ
-
-- **ارسال خودکار:** پیش‌فرض روشن با بازه ۲۴ ساعت. با دکمه **«🔁 بازه ارسال»** یک انتخابگر ساعتی باز می‌شود و می‌توانید بین `6، 12، 24، 48، 72، 168` ساعت انتخاب کنید. گزینه فعلی با ✅ مشخص است.
-- **نگهداری:** با دکمه **«🗂 نگهداری»** بین `3، 5، 7، 14، 30` فایل آخر انتخاب کنید (پیش‌فرض ۷). بکاپ‌های قدیمی‌تر فوراً حذف می‌شوند.
-- **ارسال دستی:** **تنظیمات بکاپ** → **«📤 ارسال بکاپ الان»**؛ فایل ZIP فوراً در گفتگوی خصوصی مالک ارسال می‌شود.
-- در صورت خطا در ارسال، تلاش بعدی ۱۵ دقیقه بعد انجام می‌شود.
-
-### محتویات بکاپ
-
-فایل ZIP با نام `auto-node-backup-<UTC>.zip` و مود `0600` شامل این موارد است:
-
-1. فایل‌های ریشه پروژه (کدها، مستندات، اسکریپت‌ها و **`.env`** در صورت وجود)
-2. شش فایل داده: `admins.json`، `settings.json`، `servers.json`، `last_install.json`، `monitor_state.json`، `history.json`
-3. فایل `manifest.json` شامل زمان، SHA-256 و اندازه هر فایل
-
-`venv/`، `data/backups/`، `data/backup_state.json`، `data/bot.log` و کش‌ها خارج از بکاپ هستند.
-
-> ⚠️ **فایل بکاپ شامل `.env`، توکن ربات و رمزهای پنل/سرورهاست.** آن را فقط در جای امن (مثل گفتگوی خصوصی خود ربات) نگه دارید و هرگز در GitHub، چت عمومی یا کنار کد قرار ندهید.
-
-### نحوه ری‌استور
-
-ری‌استور را فقط مالک می‌تواند انجام دهد، از یکی از این دو مسیر:
-
-- **تنظیمات بکاپ** → **«♻️ بازیابی از فایل بکاپ»**
-- **⚙️ Settings** → **«♻️ ری استور»**
-
-سپس:
-
-1. فایل **ZIP** ساخته‌شده توسط همین ربات را به‌صورت **Document / فایل** برای ربات بفرستید (عکس، متن یا پیام معمولی پذیرفته نمی‌شود).
-2. حجم فایل حداکثر **۲۵ مگابایت** است؛ فایل بزرگ‌تر قبل از دانلود رد می‌شود.
-3. ربات کل آرشیو را **قبل از هر تغییری** اعتبارسنجی می‌کند: فرمت ZIP، مسیرهای امن (بدون `..` یا مسیر مطلق)، مانیفست، SHA-256 و اندازه فایل‌ها، معتبر بودن JSON داده‌ها و سینتکس فایل‌های پایتون. در صورت خطا هیچ فایلی تغییر نمی‌کند.
-4. اگر همه‌چیز معتبر باشد، ابتدا یک **بکاپ ایمنی خودکار** از وضعیت فعلی در `data/backups/` ساخته می‌شود.
-5. فایل‌های پروژه، `.env` و شش فایل داده به‌صورت اتمیک جایگزین می‌شوند. فایل‌های داده‌ای که در بکاپ نیستند حذف می‌شوند، اما `bot.log`، `data/backups/` و `data/backup_state.json` دست‌نخورده می‌مانند.
-6. ربات پیام موفقیت را نمایش می‌دهد و خودش را ری‌استارت می‌کند تا با فایل‌ها و `.env` تازه بالا بیاید.
-
-> بعد از ری‌استور، تنظیمات، پنل‌ها، سرورها، ادمین‌ها و تاریخچه دقیقاً به وضعیت همان بکاپ برمی‌گردند. اگر ربات بالا نیامد، روی سرور `journalctl -u auto-node -n 50 --no-pager -o cat` و روی هاست `bash ~/auto-node/auto-node-host-ctl.sh logs` را بررسی کنید؛ بکاپ ایمنی ساخته‌شده در `data/backups/` قابل استفاده برای تلاش بعدی است.
+**Monitoring:** every 60 seconds (default) over SSH without installing an agent on servers; CPU, RAM, disk, Load, and offline status. Alerts are sent only to the owner.
 
 ---
 
-## داده‌ها و امنیت
+## Backup and Restore
 
-| مسیر | محتوا |
+### Backup
+
+- **Automatic sending:** enabled by default with a 24-hour interval. The **“🔁 Send Interval”** button opens an hour picker where you can choose `6, 12, 24, 48, 72, 168` hours. The current option is marked with ✅.
+- **Retention:** the **“🗂 Retention”** button lets you choose among the last `3, 5, 7, 14, 30` files (default 7). Older backups are deleted immediately.
+- **Manual send:** **Backup Settings** → **“📤 Send Backup Now”**; the ZIP file is sent immediately to the owner's private chat.
+- If sending fails, the next attempt is made 15 minutes later.
+
+### Backup Contents
+
+The ZIP file is named `auto-node-backup-<UTC>.zip` with mode `0600` and contains:
+
+1. Project root files (code, docs, scripts, and **`.env`** if present)
+2. Six data files: `admins.json`, `settings.json`, `servers.json`, `last_install.json`, `monitor_state.json`, `history.json`
+3. A `manifest.json` file containing the time, SHA-256, and size of each file
+
+`venv/`, `data/backups/`, `data/backup_state.json`, `data/bot.log`, and caches are excluded from backups.
+
+> ⚠️ **The backup file contains `.env`, the bot token, and panel/server passwords.** Keep it only in a secure place (such as the bot's own private chat) and never place it on GitHub, in public chats, or alongside code.
+
+### How to Restore
+
+Only the owner can restore, via one of these two paths:
+
+- **Backup Settings** → **“♻️ Restore from Backup File”**
+- **⚙️ Settings** → **“♻️ Restore”**
+
+Then:
+
+1. Send the **ZIP** file created by this bot to the bot as a **Document / file** (photos, text, or regular messages are not accepted).
+2. The maximum file size is **25 MB**; larger files are rejected before download.
+3. The bot validates the entire archive **before any change**: ZIP format, safe paths (no `..` or absolute paths), manifest, SHA-256 and file sizes, validity of data JSON, and Python file syntax. If anything is invalid, no files are changed.
+4. If everything is valid, an **automatic safety backup** of the current state is first created in `data/backups/`.
+5. Project files, `.env`, and the six data files are replaced atomically. Data files not present in the backup are removed, but `bot.log`, `data/backups/`, and `data/backup_state.json` are left untouched.
+6. The bot shows a success message and restarts itself to come up with the new files and `.env`.
+
+> After restore, settings, panels, servers, admins, and history return exactly to the state of that backup. If the bot does not start, check `journalctl -u auto-node -n 50 --no-pager -o cat` on a server or `bash ~/auto-node/auto-node-host-ctl.sh logs` on hosting; the safety backup created in `data/backups/` can be used for the next attempt.
+
+---
+
+## Data and Security
+
+| Path | Content |
 | --- | --- |
-| `data/admins.json` | ادمین‌های اضافه‌شده |
-| `data/settings.json` | تنظیمات، پنل‌ها، تنظیمات بکاپ (مود `600`) |
-| `data/servers.json` | سرورهای ذخیره‌شده و رمز root آن‌ها (مود `600`) |
-| `data/last_install.json` | نصب‌های در انتظار ثبت در پنل (مود `600`) |
-| `data/monitor_state.json` | آخرین وضعیت و متریک سرورها |
-| `data/history.json` | تاریخچه نصب |
-| `data/backups/` | آرشیوهای ZIP بکاپ (مود `600`) |
-| `data/bot.log` | لاگ چرخشی (۱MB × ۴) |
+| `data/admins.json` | Added admins |
+| `data/settings.json` | Settings, panels, backup settings (mode `600`) |
+| `data/servers.json` | Saved servers and their root passwords (mode `600`) |
+| `data/last_install.json` | Installs pending panel registration (mode `600`) |
+| `data/monitor_state.json` | Last server status and metrics |
+| `data/history.json` | Installation history |
+| `data/backups/` | Backup ZIP archives (mode `600`) |
+| `data/bot.log` | Rotating log (1 MB × 4) |
 
-- مالکیت `/opt/auto-node` باید `autonode:autonode` و دسترسی `data/` برابر `750` باشد؛ `setup-vps.sh` این را تنظیم می‌کند.
-- `.env`، `data/`، بکاپ‌ها، `bot.log`، `venv/` و کش‌ها را هرگز در Git قرار ندهید. `.gitignore` این موارد را پوشش می‌دهد.
-- مسیرهای نود روی سرور هدف: PasarGuard در `/opt/<NODE_NAME>` و سرویس `<NODE_NAME>-service`؛ Rebecca در `/opt/<NAME>/bin/rebecca-node` و سرویس `<NAME>.service`.
-- پورت‌های `SERVICE_PORT` و `API_PORT` باید از سمت پنل قابل دسترس باشند (در صورت وجود فایروال ابری، آن‌ها را باز کنید).
+- Ownership of `/opt/auto-node` must be `autonode:autonode` and `data/` permissions `750`; `setup-vps.sh` sets this.
+- Never commit `.env`, `data/`, backups, `bot.log`, `venv/`, or caches to Git. `.gitignore` covers these.
+- Node paths on the target server: PasarGuard in `/opt/<NODE_NAME>` and service `<NODE_NAME>-service`; Rebecca in `/opt/<NAME>/bin/rebecca-node` and service `<NAME>.service`.
+- `SERVICE_PORT` and `API_PORT` must be reachable from the panel (open them in any cloud firewall).
 
 ---
 
-## عیب‌یابی
+## Troubleshooting
 
-| نشانه | راه‌حل |
+| Symptom | Solution |
 | --- | --- |
-| اسکریپت نصب توکن/آیدی را قبول نمی‌کند | توکن باید فرمت `123456789:AA...` و آیدی فقط رقم باشد؛ دوباره وارد کنید |
-| `BOT_TOKEN / ADMIN_ID هنوز خالی هستند` | `nano /opt/auto-node/.env` سپس `systemctl restart auto-node` |
-| سرویس بعد از نصب فعال نشد | `journalctl -u auto-node -n 30 --no-pager -o cat` را بررسی کنید |
-| `اتصال SSH برقرار نشد` | IP/پورت/رمز اشتباه است یا ورود با رمز در `sshd_config` سرور هدف غیرفعال است |
-| `سیستم‌عامل هدف باید Ubuntu باشد` | نود باید روی سرور Ubuntu نصب شود |
-| `پورت ... already in use` | پورت سرویس یا API اشغال است؛ پورت دیگری انتخاب کنید |
-| ربات بعد از ری‌استور بالا نمی‌آید | `systemctl status auto-node` و لاگ ژورنال را ببینید؛ بکاپ ایمنی در `data/backups/` است |
-| ربات روی هاست بالا نمی‌آید | `bash ~/auto-node/auto-node-host-ctl.sh logs` را ببینید؛ نسخه پایتون باید ۳.۱۰+ باشد و در صورت نیاز `PYTHON_BIN` بدهید |
-| دکمه‌های منوی قدیمی در تلگرام دیده می‌شوند | `/menu` را بفرستید تا منوی تازه ساخته شود |
+| Installer rejects the token/ID | Token must be in `123456789:AA...` format and the ID must be numeric only; enter them again |
+| `BOT_TOKEN / ADMIN_ID are still empty` | `nano /opt/auto-node/.env` then `systemctl restart auto-node` |
+| Service did not start after installation | Check `journalctl -u auto-node -n 30 --no-pager -o cat` |
+| `SSH connection failed` | Wrong IP/port/password, or password login is disabled in the target server's `sshd_config` |
+| `Target OS must be Ubuntu` | The node must be installed on an Ubuntu server |
+| `Port ... already in use` | The service or API port is occupied; choose another port |
+| Bot does not start after restore | Check `systemctl status auto-node` and the journal logs; a safety backup is in `data/backups/` |
+| Bot does not start on hosting | Check `bash ~/auto-node/auto-node-host-ctl.sh logs`; Python must be 3.10+ and set `PYTHON_BIN` if needed |
+| Old menu buttons still appear in Telegram | Send `/menu` to regenerate the fresh menu |
 
 ---
 
-## ساختار پروژه
+## Project Structure
 
-`bot.py` (منوها، FSM، بکاپ/ری‌استور)، `storage.py` (ذخیره‌سازی JSON)، `panel.py` و `rebecca_panel.py` (کلاینت‌های API)، `ssh_runner.py` (نصب از طریق SSH)، `monitor.py` (متریک‌ها)، `backup.py` (ساخت/اعتبارسنجی/بازیابی ZIP)، `install.sh` و `setup-vps.sh` (نصب روی VPS)، `install-hosting.sh` (نصب روی هاست بدون root).
+`bot.py` (menus, FSM, backup/restore), `storage.py` (JSON storage), `panel.py` and `rebecca_panel.py` (API clients), `ssh_runner.py` (installation over SSH), `monitor.py` (metrics), `backup.py` (ZIP create/validate/restore), `install.sh` and `setup-vps.sh` (VPS installation), `install-hosting.sh` (rootless hosting installation).
